@@ -1,17 +1,30 @@
 import { NextResponse } from 'next/server';
-import { getDb, saveDb } from '@/lib/store';
+import { getDb, mutateDb, sanitizeConfiguracoesForClient } from '@/lib/store';
+import { requireAdmin } from '@/lib/auth';
 
-export async function GET() {
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+
+export async function GET(request: Request) {
+  const auth = requireAdmin(request);
+  if (!auth.ok) return auth.response;
+
   const db = await getDb();
   const token = db.configuracoes.mercadoPagoAccessToken || process.env.MERCADO_PAGO_ACCESS_TOKEN || "";
-  return NextResponse.json({
-    ativo: db.configuracoes.mercadoPagoAtivo || false,
-    temToken: !!token,
-    publicKey: db.configuracoes.mercadoPagoPublicKey || process.env.MERCADO_PAGO_PUBLIC_KEY || ""
-  });
+  return NextResponse.json(
+    {
+      ativo: db.configuracoes.mercadoPagoAtivo || false,
+      temToken: !!token,
+      publicKey: db.configuracoes.mercadoPagoPublicKey || process.env.MERCADO_PAGO_PUBLIC_KEY || ""
+    },
+    { headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' } }
+  );
 }
 
 export async function POST(request: Request) {
+  const auth = requireAdmin(request);
+  if (!auth.ok) return auth.response;
+
   try {
     const body = await request.json();
     const db = await getDb();
@@ -52,11 +65,19 @@ export async function POST(request: Request) {
 
     // 2. SALVAR CREDENCIAIS
     if (body.action === 'salvar_credenciais') {
-      if (body.mercadoPagoAccessToken !== undefined) db.configuracoes.mercadoPagoAccessToken = body.mercadoPagoAccessToken.trim();
-      if (body.mercadoPagoPublicKey !== undefined) db.configuracoes.mercadoPagoPublicKey = body.mercadoPagoPublicKey.trim();
-      if (body.mercadoPagoAtivo !== undefined) db.configuracoes.mercadoPagoAtivo = Boolean(body.mercadoPagoAtivo);
-      await saveDb(db);
-      return NextResponse.json({ sucesso: true, configuracoes: db.configuracoes });
+      const savedCfg = await mutateDb((currDb) => {
+        if (typeof body.mercadoPagoAccessToken === 'string' && body.mercadoPagoAccessToken.trim()) {
+          currDb.configuracoes.mercadoPagoAccessToken = body.mercadoPagoAccessToken.trim();
+        }
+        if (body.mercadoPagoPublicKey !== undefined) {
+          currDb.configuracoes.mercadoPagoPublicKey = String(body.mercadoPagoPublicKey || '').trim();
+        }
+        if (body.mercadoPagoAtivo !== undefined) {
+          currDb.configuracoes.mercadoPagoAtivo = Boolean(body.mercadoPagoAtivo);
+        }
+        return { result: sanitizeConfiguracoesForClient(currDb.configuracoes) };
+      });
+      return NextResponse.json({ sucesso: true, configuracoes: savedCfg });
     }
 
     // 3. CRIAR LINK DE PAGAMENTO (CHECKOUT PRO COM CARTÃO 12X E PIX)

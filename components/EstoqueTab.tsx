@@ -56,10 +56,10 @@ const PRESETS_FOTOS_PRODUTOS = [
 
 interface EstoqueTabProps {
   estoque: ItemEstoque[];
-  onAjustarQuantidade: (id: string, delta: number) => void;
-  onNovoItem: (item: Partial<ItemEstoque>) => void;
-  onEditarItem?: (item: Partial<ItemEstoque> & { id: string }) => void;
-  onExcluirItem?: (id: string) => void;
+  onAjustarQuantidade: (id: string, delta: number) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onNovoItem: (item: Partial<ItemEstoque>) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onEditarItem?: (item: Partial<ItemEstoque> & { id: string }) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onExcluirItem?: (id: string) => Promise<{ ok: boolean; error?: string } | void> | void;
 }
 
 export function EstoqueTab({ 
@@ -149,7 +149,7 @@ export function EstoqueTab({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!nome.trim()) return;
 
@@ -167,10 +167,13 @@ export function EstoqueTab({
       imagemUrl: tipo === 'venda_balcao' && imagemUrl.trim() ? imagemUrl.trim() : undefined
     };
 
-    if (itemEditando && onEditarItem) {
-      onEditarItem({ id: itemEditando.id, ...dados });
-    } else {
-      onNovoItem(dados);
+    const result = (itemEditando && onEditarItem)
+      ? await onEditarItem({ id: itemEditando.id, ...dados })
+      : await onNovoItem(dados);
+
+    if (result && result.ok === false) {
+      alert(result.error || 'Não foi possível salvar o item do estoque.');
+      return;
     }
 
     setModalAberto(false);

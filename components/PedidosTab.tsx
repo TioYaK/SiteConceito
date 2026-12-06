@@ -30,10 +30,10 @@ interface PedidosTabProps {
   pedidos: Pedido[];
   estoque: ItemEstoque[];
   freteConfig?: FreteConfig;
-  onConfirmarPix: (pedidoId: string) => void;
-  onAtualizarStatus: (pedidoId: string, status: Pedido['status'], rastreio?: string) => void;
-  onNovoPedido: (pedido: any) => void;
-  onSalvarFreteConfig: (config: FreteConfig) => void;
+  onConfirmarPix: (pedidoId: string) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onAtualizarStatus: (pedidoId: string, status: Pedido['status'], rastreio?: string) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onNovoPedido: (pedido: any) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onSalvarFreteConfig: (config: FreteConfig) => Promise<{ ok: boolean; error?: string } | void> | void;
 }
 
 export function PedidosTab({
@@ -238,11 +238,11 @@ export function PedidosTab({
   const totalItensCarrinho = carrinhoItens.reduce((acc, i) => acc + (i.precoUnitario * i.quantidade), 0);
   const totalGeralPedido = totalItensCarrinho + (novoTipoEntrega === 'retirada' ? 0 : novoValorFrete);
 
-  const handleSalvarNovoPedido = (e: React.FormEvent) => {
+  const handleSalvarNovoPedido = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!novoClienteNome.trim() || carrinhoItens.length === 0) return;
 
-    onNovoPedido({
+    const result = await onNovoPedido({
       clienteNome: novoClienteNome.trim(),
       clienteTelefone: novoClienteTelefone.trim() || '5511999998888',
       itens: carrinhoItens,
@@ -255,6 +255,11 @@ export function PedidosTab({
       pago: pedidoJaPago
     });
 
+    if (result && result.ok === false) {
+      alert(result.error || 'Não foi possível criar o pedido.');
+      return;
+    }
+
     // Reset form
     setNovoClienteNome('');
     setNovoClienteTelefone('');
@@ -265,9 +270,13 @@ export function PedidosTab({
     setModalNovoPedidoAberto(false);
   };
 
-  const handleSalvarConfiguracoes = (e: React.FormEvent) => {
+  const handleSalvarConfiguracoes = async (e: React.FormEvent) => {
     e.preventDefault();
-    onSalvarFreteConfig(editConfigFrete);
+    const result = await onSalvarFreteConfig(editConfigFrete);
+    if (result && result.ok === false) {
+      alert(result.error || 'Não foi possível salvar configurações de frete.');
+      return;
+    }
     setModalConfigAberto(false);
   };
 

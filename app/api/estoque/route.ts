@@ -1,10 +1,14 @@
 import { NextResponse } from 'next/server';
-import { getDb, saveDb, ItemEstoque } from '@/lib/store';
+import { getDb, mutateDb, ItemEstoque } from '@/lib/store';
+import { requireAdmin } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-export async function GET() {
+export async function GET(request: Request) {
+  const auth = requireAdmin(request);
+  if (!auth.ok) return auth.response;
+
   const db = await getDb();
   return NextResponse.json(db.estoque, {
     headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' }
@@ -12,31 +16,35 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const auth = requireAdmin(request);
+  if (!auth.ok) return auth.response;
+
   try {
     const body = await request.json();
-    const db = await getDb();
 
-    // 1. Ajuste rápido de quantidade (+ / -)
     if (body.action === 'ajustar_quantidade' && body.id) {
-      const item = db.estoque.find(e => e.id === body.id);
-      if (!item) return NextResponse.json({ error: 'Item não encontrado' }, { status: 404 });
-      
-      item.quantidade = Math.max(0, item.quantidade + Number(body.delta || 0));
-      await saveDb(db);
-      return NextResponse.json(item);
+      const updated = await mutateDb((db) => {
+        const item = db.estoque.find(e => e.id === body.id);
+        if (!item) return { result: null, changed: false };
+        item.quantidade = Math.max(0, item.quantidade + Number(body.delta || 0));
+        return { result: item };
+      });
+      if (!updated) return NextResponse.json({ error: 'Item não encontrado' }, { status: 404 });
+      return NextResponse.json(updated);
     }
 
-    // 2. Exclusão de item
     if (body.action === 'excluir' && body.id) {
-      db.estoque = db.estoque.filter(e => e.id !== body.id);
-      await saveDb(db);
+      await mutateDb((db) => {
+        db.estoque = db.estoque.filter(e => e.id !== body.id);
+        return { result: true };
+      });
       return NextResponse.json({ sucesso: true, mensagem: 'Item excluído do estoque' });
     }
 
-    // 3. Edição de item existente
     if ((body.action === 'editar' || body.id) && body.action !== 'novo') {
-      const index = db.estoque.findIndex(e => e.id === body.id);
-      if (index !== -1) {
+      const updated = await mutateDb((db) => {
+        const index = db.estoque.findIndex(e => e.id === body.id);
+        if (index === -1) return { result: null, changed: false };
         db.estoque[index] = {
           ...db.estoque[index],
           nome: body.nome ?? db.estoque[index].nome,
@@ -51,15 +59,18 @@ export async function POST(request: Request) {
           modoUso: body.modoUso ?? db.estoque[index].modoUso,
           imagemUrl: body.imagemUrl !== undefined ? body.imagemUrl : db.estoque[index].imagemUrl
         };
-        await saveDb(db);
-        return NextResponse.json(db.estoque[index]);
-      }
+        return { result: db.estoque[index] };
+      });
+      if (updated) return NextResponse.json(updated);
     }
 
-    // 4. Cadastro de novo produto / insumo
+    if (!body?.nome || !String(body.nome).trim()) {
+      return NextResponse.json({ error: 'Informe o nome do item.' }, { status: 400 });
+    }
+
     const novoItem: ItemEstoque = {
       id: `est-${Date.now()}`,
-      nome: body.nome,
+      nome: String(body.nome).trim(),
       quantidade: Number(body.quantidade || 0),
       minimoAlerta: Number(body.minimoAlerta || 2),
       custoUnitario: Number(body.custoUnitario || 0),
@@ -72,10 +83,12 @@ export async function POST(request: Request) {
       imagemUrl: body.imagemUrl || undefined
     };
 
-    db.estoque.push(novoItem);
-    await saveDb(db);
+    await mutateDb((db) => {
+      db.estoque.push(novoItem);
+      return { result: novoItem };
+    });
     return NextResponse.json(novoItem, { status: 201 });
-  } catch (error) {
-    return NextResponse.json({ error: 'Erro no estoque' }, { status: 500 });
+  } catch (error: any) {
+    return NextResponse.json({ error: error?.message || 'Erro ao gerenciar estoque' }, { status: 500 });
   }
 }

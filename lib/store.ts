@@ -436,3 +436,81 @@ export async function saveDb(data: AppData): Promise<void> {
   saveDbSync(data);
 }
 
+/**
+ * Executa leitura + mutação + gravação com controle otimista por `updated_at`,
+ * evitando que requisições simultâneas sobrescrevam uma à outra no documento único `studio_data`.
+ */
+export async function mutateDb<T>(
+  mutator: (db: AppData) => Promise<{ result: T; changed?: boolean }> | { result: T; changed?: boolean }
+): Promise<T> {
+  if (!supabase) {
+    const db = getDbSync();
+    const { result, changed = true } = await mutator(db);
+    if (changed) saveDbSync(db);
+    return result;
+  }
+
+  const maxAttempts = 5;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const { data: row, error: readErr } = await supabase
+      .from('app_data')
+      .select('data, updated_at')
+      .eq('id', 'studio_data')
+      .maybeSingle();
+
+    if (readErr) {
+      throw new Error(`Falha ao ler banco de dados: ${readErr.message}`);
+    }
+
+    if (!row || !row.data) {
+      const seedData = getDbSync();
+      const { result, changed = true } = await mutator(seedData);
+      if (changed) {
+        await saveDb(seedData);
+      }
+      return result;
+    }
+
+    const dbCopy = structuredClone(row.data) as AppData;
+    const { result, changed = true } = await mutator(dbCopy);
+    if (!changed) {
+      return result;
+    }
+
+    const nextUpdatedAt = new Date().toISOString();
+    let updateQuery = supabase
+      .from('app_data')
+      .update({ data: dbCopy, updated_at: nextUpdatedAt })
+      .eq('id', 'studio_data');
+
+    updateQuery = row.updated_at
+      ? updateQuery.eq('updated_at', row.updated_at)
+      : updateQuery.is('updated_at', null);
+
+    const { data: updatedRows, error: writeErr } = await updateQuery.select('id');
+    if (writeErr) {
+      throw new Error(`Falha ao salvar no banco de dados: ${writeErr.message}`);
+    }
+    if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+      return result;
+    }
+
+    // Conflito simultâneo: aguarda um instante antes de reler e tentar novamente
+    await new Promise(resolve => setTimeout(resolve, 40 + attempt * 35));
+  }
+
+  throw new Error('Conflito de salvamento simultâneo. Tente novamente em instantes.');
+}
+
+export function sanitizeConfiguracoesForClient(cfg: Configuracoes) {
+  return {
+    ...cfg,
+    geminiApiKey: '',
+    groqApiKey: '',
+    mercadoPagoAccessToken: '',
+    usandoGemini: Boolean(cfg.geminiApiKey || process.env.GEMINI_API_KEY),
+    usandoGroq: Boolean(cfg.groqApiKey || process.env.GROQ_API_KEY),
+    temMercadoPagoToken: Boolean(cfg.mercadoPagoAccessToken || process.env.MERCADO_PAGO_ACCESS_TOKEN)
+  };
+}
+

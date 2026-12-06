@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
-import { getDb, saveDb, Agendamento, Servico, Pedido, ItemEstoque, AppData } from '@/lib/store';
+import { getDb, saveDb, mutateDb, sanitizeConfiguracoesForClient, Agendamento, Servico, Pedido, ItemEstoque, AppData } from '@/lib/store';
+import { requireAdmin } from '@/lib/auth';
 import { GoogleGenerativeAI } from '@google/generative-ai';
+
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
 
 /**
  * Gerador de Chave PIX Copia e Cola Oficial (Padrão Banco Central do Brasil / EMVCo)
@@ -1046,7 +1050,7 @@ async function gerarRespostaRecepcionista(
       };
 
       db.pedidos.unshift(novoPedido);
-      saveDb(db);
+      await saveDb(db);
 
       const entregaTexto = tipoEntrega === 'motoboy' 
         ? '🛵 Entrega via Motoboy Express (Mesmo Dia)' 
@@ -1340,91 +1344,118 @@ async function gerarRespostaRecepcionista(
   };
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  const auth = requireAdmin(request);
+  if (!auth.ok) return auth.response;
+
   const db = await getDb();
   const apiKey = db.configuracoes.geminiApiKey || process.env.GEMINI_API_KEY || "";
   const groqKey = db.configuracoes.groqApiKey || process.env.GROQ_API_KEY || "";
-  return NextResponse.json({
-    status: db.configuracoes.statusWhatsApp,
-    qrCodeAtual: db.configuracoes.qrCodeAtual || "",
-    iaAtiva: db.configuracoes.iaAtiva,
-    telefone: db.configuracoes.telefoneWhatsApp,
-    prompt: db.configuracoes.promptRecepcionista,
-    nomeEmpresa: db.configuracoes.nomeEmpresa,
-    chavePix: db.configuracoes.chavePix,
-    sinalPadrao: db.configuracoes.sinalPadrao,
-    endereco: db.configuracoes.endereco,
-    frete: db.configuracoes.frete,
-    geminiApiKey: apiKey,
-    modeloGemini: db.configuracoes.modeloGemini || "gemini-3.8-flash",
-    usandoGemini: !!apiKey,
-    groqApiKey: groqKey,
-    modeloGroq: db.configuracoes.modeloGroq || "openai/gpt-oss-120b",
-    usandoGroq: !!groqKey,
-    mercadoPagoAtivo: db.configuracoes.mercadoPagoAtivo || false,
-    mercadoPagoAccessToken: db.configuracoes.mercadoPagoAccessToken || process.env.MERCADO_PAGO_ACCESS_TOKEN || "",
-    mercadoPagoPublicKey: db.configuracoes.mercadoPagoPublicKey || process.env.MERCADO_PAGO_PUBLIC_KEY || ""
-  });
+  const mpToken = db.configuracoes.mercadoPagoAccessToken || process.env.MERCADO_PAGO_ACCESS_TOKEN || "";
+  return NextResponse.json(
+    {
+      status: db.configuracoes.statusWhatsApp,
+      qrCodeAtual: db.configuracoes.qrCodeAtual || "",
+      iaAtiva: db.configuracoes.iaAtiva,
+      telefone: db.configuracoes.telefoneWhatsApp,
+      prompt: db.configuracoes.promptRecepcionista,
+      nomeEmpresa: db.configuracoes.nomeEmpresa,
+      chavePix: db.configuracoes.chavePix,
+      sinalPadrao: db.configuracoes.sinalPadrao,
+      endereco: db.configuracoes.endereco,
+      frete: db.configuracoes.frete,
+      geminiApiKey: "",
+      modeloGemini: db.configuracoes.modeloGemini || "gemini-3.8-flash",
+      usandoGemini: !!apiKey,
+      groqApiKey: "",
+      modeloGroq: db.configuracoes.modeloGroq || "openai/gpt-oss-120b",
+      usandoGroq: !!groqKey,
+      mercadoPagoAtivo: db.configuracoes.mercadoPagoAtivo || false,
+      mercadoPagoAccessToken: "",
+      temMercadoPagoToken: !!mpToken,
+      mercadoPagoPublicKey: db.configuracoes.mercadoPagoPublicKey || process.env.MERCADO_PAGO_PUBLIC_KEY || ""
+    },
+    { headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' } }
+  );
 }
 
 export async function POST(request: Request) {
+  const auth = requireAdmin(request, { allowWorker: true });
+  if (!auth.ok) return auth.response;
+
   try {
     const body = await request.json();
-    const db = await getDb();
 
     if (body.action === 'toggle_ia') {
-      db.configuracoes.iaAtiva = !db.configuracoes.iaAtiva;
-      await saveDb(db);
-      return NextResponse.json({ iaAtiva: db.configuracoes.iaAtiva });
+      if (auth.isWorker) return NextResponse.json({ error: 'Proibido para worker' }, { status: 403 });
+      const iaAtiva = await mutateDb((currDb) => {
+        currDb.configuracoes.iaAtiva = !currDb.configuracoes.iaAtiva;
+        return { result: currDb.configuracoes.iaAtiva };
+      });
+      return NextResponse.json({ iaAtiva });
     }
 
     if (body.action === 'atualizar_qrcode') {
-      db.configuracoes.statusWhatsApp = 'aguardando_qr';
-      db.configuracoes.qrCodeAtual = body.qrCode || '';
-      await saveDb(db);
+      await mutateDb((currDb) => {
+        currDb.configuracoes.statusWhatsApp = 'aguardando_qr';
+        currDb.configuracoes.qrCodeAtual = body.qrCode || '';
+        return { result: true };
+      });
       return NextResponse.json({ sucesso: true, status: 'aguardando_qr' });
     }
 
     if (body.action === 'atualizar_status_whatsapp') {
-      db.configuracoes.statusWhatsApp = body.status || 'desconectado';
-      if (body.telefoneConectado) {
-        db.configuracoes.telefoneWhatsApp = body.telefoneConectado;
-      }
-      if (body.status === 'conectado') {
-        db.configuracoes.qrCodeAtual = '';
-      }
-      await saveDb(db);
-      return NextResponse.json({ sucesso: true, status: db.configuracoes.statusWhatsApp });
+      const nextStatus = await mutateDb((currDb) => {
+        currDb.configuracoes.statusWhatsApp = body.status || 'desconectado';
+        if (body.telefoneConectado) {
+          currDb.configuracoes.telefoneWhatsApp = body.telefoneConectado;
+        }
+        if (body.status === 'conectado') {
+          currDb.configuracoes.qrCodeAtual = '';
+        }
+        return { result: currDb.configuracoes.statusWhatsApp };
+      });
+      return NextResponse.json({ sucesso: true, status: nextStatus });
     }
 
     if (body.action === 'desconectar_whatsapp') {
-      db.configuracoes.statusWhatsApp = 'desconectado';
-      db.configuracoes.qrCodeAtual = '';
-      await saveDb(db);
+      await mutateDb((currDb) => {
+        currDb.configuracoes.statusWhatsApp = 'desconectado';
+        currDb.configuracoes.qrCodeAtual = '';
+        return { result: true };
+      });
       return NextResponse.json({ sucesso: true, status: 'desconectado' });
     }
 
     if (body.action === 'update_config') {
-      if (body.nomeEmpresa) db.configuracoes.nomeEmpresa = body.nomeEmpresa;
-      if (body.telefoneWhatsApp) db.configuracoes.telefoneWhatsApp = body.telefoneWhatsApp;
-      if (body.chavePix) db.configuracoes.chavePix = body.chavePix;
-      if (body.sinalPadrao !== undefined) db.configuracoes.sinalPadrao = Number(body.sinalPadrao);
-      if (body.promptRecepcionista) db.configuracoes.promptRecepcionista = body.promptRecepcionista;
-      if (body.endereco) {
-        db.configuracoes.endereco = { ...(db.configuracoes.endereco || {}), ...body.endereco };
-        // Sincroniza dados de origem do frete automaticamente com o endereço do estúdio
-        if (body.endereco.cep) db.configuracoes.frete.cepOrigem = body.endereco.cep;
-        if (body.endereco.cidade) db.configuracoes.frete.cidadeOrigem = body.endereco.cidade;
-        if (body.endereco.estado) db.configuracoes.frete.estadoOrigem = body.endereco.estado;
-      }
-      if (body.frete) db.configuracoes.frete = { ...db.configuracoes.frete, ...body.frete };
-      if (body.geminiApiKey !== undefined) db.configuracoes.geminiApiKey = body.geminiApiKey;
-      if (body.modeloGemini !== undefined) db.configuracoes.modeloGemini = body.modeloGemini;
-      if (body.groqApiKey !== undefined) db.configuracoes.groqApiKey = body.groqApiKey;
-      if (body.modeloGroq !== undefined) db.configuracoes.modeloGroq = body.modeloGroq;
-      await saveDb(db);
-      return NextResponse.json(db.configuracoes);
+      if (auth.isWorker) return NextResponse.json({ error: 'Proibido para worker' }, { status: 403 });
+      const savedCfg = await mutateDb((currDb) => {
+        if (body.nomeEmpresa) currDb.configuracoes.nomeEmpresa = body.nomeEmpresa;
+        if (body.telefoneWhatsApp) currDb.configuracoes.telefoneWhatsApp = body.telefoneWhatsApp;
+        if (body.chavePix) currDb.configuracoes.chavePix = body.chavePix;
+        if (body.sinalPadrao !== undefined) currDb.configuracoes.sinalPadrao = Number(body.sinalPadrao);
+        if (body.promptRecepcionista) currDb.configuracoes.promptRecepcionista = body.promptRecepcionista;
+        if (body.endereco) {
+          currDb.configuracoes.endereco = { ...(currDb.configuracoes.endereco || {}), ...body.endereco };
+          if (body.endereco.cep) currDb.configuracoes.frete.cepOrigem = body.endereco.cep;
+          if (body.endereco.cidade) currDb.configuracoes.frete.cidadeOrigem = body.endereco.cidade;
+          if (body.endereco.estado) currDb.configuracoes.frete.estadoOrigem = body.endereco.estado;
+        }
+        if (body.frete) currDb.configuracoes.frete = { ...currDb.configuracoes.frete, ...body.frete };
+        if (typeof body.geminiApiKey === 'string' && body.geminiApiKey.trim()) {
+          currDb.configuracoes.geminiApiKey = body.geminiApiKey.trim();
+        }
+        if (body.modeloGemini !== undefined) currDb.configuracoes.modeloGemini = body.modeloGemini;
+        if (typeof body.groqApiKey === 'string' && body.groqApiKey.trim()) {
+          currDb.configuracoes.groqApiKey = body.groqApiKey.trim();
+        }
+        if (body.modeloGroq !== undefined) currDb.configuracoes.modeloGroq = body.modeloGroq;
+        return { result: sanitizeConfiguracoesForClient(currDb.configuracoes) };
+      });
+      return NextResponse.json(savedCfg);
     }
+
+    const db = await getDb();
 
     if (body.action === 'testar_groq') {
       const chave = body.groqApiKey || process.env.GROQ_API_KEY || db.configuracoes.groqApiKey;

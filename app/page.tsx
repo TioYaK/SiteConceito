@@ -41,9 +41,9 @@ export default function Home() {
   const [pedidos, setPedidos] = useState<Pedido[]>([]);
   const [configuracoes, setConfiguracoes] = useState<Configuracoes>({
     nomeEmpresa: "Studio Bruna Meireles",
-    telefoneWhatsApp: "5511987654321",
-    statusWhatsApp: "conectado",
-    chavePix: "11987654321",
+    telefoneWhatsApp: "",
+    statusWhatsApp: "desconectado",
+    chavePix: "",
     tipoChavePix: "telefone",
     sinalPadrao: 30,
     horarioAbertura: "09:00",
@@ -51,21 +51,21 @@ export default function Home() {
     iaAtiva: true,
     promptRecepcionista: "",
     endereco: {
-      logradouro: "Rua Augusta",
-      numero: "1500",
-      complemento: "Sala 32",
-      bairro: "Consolação",
-      cidade: "São Paulo",
-      estado: "SP",
-      cep: "01304-001",
-      pontoReferencia: "Próximo à estação Consolação do Metrô",
-      linkMaps: "https://maps.google.com/?q=Rua+Augusta,+1500+-+Consola%C3%A7%C3%A3o,+S%C3%A3o+Paulo+-+SP"
+      logradouro: "",
+      numero: "",
+      complemento: "",
+      bairro: "",
+      cidade: "",
+      estado: "",
+      cep: "",
+      pontoReferencia: "",
+      linkMaps: ""
     },
     frete: {
       taxaMotoboy: 15.00,
-      cepOrigem: "01304-001",
-      cidadeOrigem: "São Paulo",
-      estadoOrigem: "SP",
+      cepOrigem: "",
+      cidadeOrigem: "",
+      estadoOrigem: "",
       freteGratisAcimaDe: 150.00,
       permiteRetirada: true,
       permiteMotoboy: true,
@@ -73,7 +73,7 @@ export default function Home() {
     }
   });
 
-  // Inicialização de Tema e Sessão
+  // Inicialização de Tema e Sessão validada no servidor
   useEffect(() => {
     const temaSalvo = localStorage.getItem('studio_tema');
     if (temaSalvo === 'dark' || (!temaSalvo && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
@@ -84,16 +84,25 @@ export default function Home() {
       document.documentElement.classList.remove('dark');
     }
 
-    const sessaoSalva = localStorage.getItem('studio_usuario');
-    if (sessaoSalva) {
+    const verificarSessao = async () => {
       try {
-        setUsuario(JSON.parse(sessaoSalva));
+        const res = await fetch('/api/auth', { cache: 'no-store' });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.authenticated && data?.usuario) {
+          setUsuario(data.usuario);
+          localStorage.setItem('studio_usuario', JSON.stringify(data.usuario));
+          await carregarDados();
+          return;
+        }
       } catch (e) {
         console.error(e);
       }
-    }
+      localStorage.removeItem('studio_usuario');
+      setUsuario(null);
+      setCarregando(false);
+    };
 
-    carregarDados();
+    verificarSessao();
   }, []);
 
   const handleToggleTema = () => {
@@ -111,9 +120,18 @@ export default function Home() {
   const handleLogin = (dadosUsuario: UsuarioSessao) => {
     setUsuario(dadosUsuario);
     localStorage.setItem('studio_usuario', JSON.stringify(dadosUsuario));
+    setCarregando(true);
+    carregarDados();
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try {
+      await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'logout' })
+      });
+    } catch (_) {}
     setUsuario(null);
     localStorage.removeItem('studio_usuario');
   };
@@ -129,6 +147,12 @@ export default function Home() {
         fetch('/api/clientes', { cache: 'no-store' }),
         fetch('/api/pedidos', { cache: 'no-store' })
       ]);
+
+      if ([resAg, resSrv, resCx, resEst, resWpp, resCli, resPed].some(r => r.status === 401)) {
+        localStorage.removeItem('studio_usuario');
+        setUsuario(null);
+        return;
+      }
 
       const [dataAg, dataSrv, dataCx, dataEst, dataWpp, dataCli, dataPed] = await Promise.all([
         resAg.json(),
@@ -175,82 +199,22 @@ export default function Home() {
     }
   };
 
-  // Handlers de Ações
-  const handleConfirmarSinal = async (id: string) => {
+  const mutateApi = async (
+    url: string,
+    payload: any,
+    method: 'POST' | 'PATCH' = 'POST'
+  ): Promise<{ ok: boolean; error?: string; data?: any }> => {
     try {
-      const res = await fetch(`/api/agendamentos/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'confirmar_sinal' })
-      });
-      if (res.ok) carregarDados();
-    } catch (error) {
-      console.error(error);
-    }
-  };
-
-  const handleConcluirAtendimento = async (id: string, formaPagamento: string) => {
-    try {
-      const res = await fetch(`/api/agendamentos/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          action: 'concluir_atendimento',
-          formaPagamentoRestante: formaPagamento 
-        })
-      });
-      if (res.ok) carregarDados();
-    } catch (error) {
-      console.error(error);
-    }
-  };
-
-  const handleCancelar = async (id: string) => {
-    try {
-      const res = await fetch(`/api/agendamentos/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'cancelar' })
-      });
-      if (res.ok) carregarDados();
-    } catch (error) {
-      console.error(error);
-    }
-  };
-
-  const handleNovoAgendamento = async (dados: any) => {
-    try {
-      const res = await fetch('/api/agendamentos', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(dados)
-      });
-      if (res.ok) carregarDados();
-    } catch (error) {
-      console.error(error);
-    }
-  };
-
-  const handleNovaTransacao = async (dados: any) => {
-    try {
-      const res = await fetch('/api/caixa', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(dados)
-      });
-      if (res.ok) carregarDados();
-    } catch (error) {
-      console.error(error);
-    }
-  };
-
-  const postServicoAction = async (payload: any): Promise<{ ok: boolean; error?: string }> => {
-    try {
-      const res = await fetch('/api/servicos', {
-        method: 'POST',
+      const res = await fetch(url, {
+        method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
+      if (res.status === 401) {
+        localStorage.removeItem('studio_usuario');
+        setUsuario(null);
+        return { ok: false, error: 'Sessão expirada. Faça login novamente.' };
+      }
       if (!res.ok) {
         if (res.status === 413) {
           return { ok: false, error: 'A foto enviada ficou muito pesada. Escolha outra foto menor ou cole um link.' };
@@ -258,180 +222,87 @@ export default function Home() {
         let msg = `Falha ao salvar (HTTP ${res.status}).`;
         try {
           const errData = await res.json();
-          if (errData?.error) msg = errData.error;
+          if (errData?.error || errData?.erro) msg = errData.error || errData.erro;
         } catch {}
         return { ok: false, error: msg };
       }
+      const data = await res.json().catch(() => null);
       await carregarDados();
-      return { ok: true };
+      return { ok: true, data };
     } catch (error: any) {
       console.error(error);
-      return { ok: false, error: error?.message || 'Erro de conexão ao salvar o procedimento.' };
+      return { ok: false, error: error?.message || 'Erro de conexão com o servidor.' };
     }
   };
 
-  const handleNovoServico = (dados: any) => postServicoAction(dados);
+  // Handlers de Ações
+  const handleConfirmarSinal = (id: string) =>
+    mutateApi(`/api/agendamentos/${id}`, { action: 'confirmar_sinal' }, 'PATCH');
 
-  const handleEditarServico = (dados: any) => postServicoAction({ action: 'editar', ...dados });
+  const handleConcluirAtendimento = (id: string, formaPagamento: string) =>
+    mutateApi(`/api/agendamentos/${id}`, {
+      action: 'concluir_atendimento',
+      formaPagamentoRestante: formaPagamento
+    }, 'PATCH');
 
-  const handleExcluirServico = (id: string) => postServicoAction({ action: 'excluir', id });
+  const handleCancelar = (id: string) =>
+    mutateApi(`/api/agendamentos/${id}`, { action: 'cancelar' }, 'PATCH');
 
-  const handleAjustarQuantidade = async (id: string, delta: number) => {
-    try {
-      const res = await fetch('/api/estoque', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'ajustar_quantidade', id, delta })
-      });
-      if (res.ok) carregarDados();
-    } catch (error) {
-      console.error(error);
-    }
-  };
+  const handleNovoAgendamento = (dados: any) =>
+    mutateApi('/api/agendamentos', dados, 'POST');
 
-  const handleNovoItemEstoque = async (dados: any) => {
-    try {
-      const res = await fetch('/api/estoque', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(dados)
-      });
-      if (res.ok) carregarDados();
-    } catch (error) {
-      console.error(error);
-    }
-  };
+  const handleNovaTransacao = (dados: any) =>
+    mutateApi('/api/caixa', dados, 'POST');
 
-  const handleEditarItemEstoque = async (dados: any) => {
-    try {
-      const res = await fetch('/api/estoque', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'editar', ...dados })
-      });
-      if (res.ok) carregarDados();
-    } catch (error) {
-      console.error(error);
-    }
-  };
+  const handleNovoServico = (dados: any) =>
+    mutateApi('/api/servicos', dados, 'POST');
 
-  const handleExcluirItemEstoque = async (id: string) => {
-    try {
-      const res = await fetch('/api/estoque', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'excluir', id })
-      });
-      if (res.ok) carregarDados();
-    } catch (error) {
-      console.error(error);
-    }
-  };
+  const handleEditarServico = (dados: any) =>
+    mutateApi('/api/servicos', { action: 'editar', ...dados }, 'POST');
 
-  const handleNovoCliente = async (dados: any) => {
-    try {
-      const res = await fetch('/api/clientes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(dados)
-      });
-      if (res.ok) carregarDados();
-    } catch (error) {
-      console.error(error);
-    }
-  };
+  const handleExcluirServico = (id: string) =>
+    mutateApi('/api/servicos', { action: 'excluir', id }, 'POST');
 
-  const handleEditarCliente = async (dados: any) => {
-    try {
-      const res = await fetch('/api/clientes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(dados)
-      });
-      if (res.ok) carregarDados();
-    } catch (error) {
-      console.error(error);
-    }
-  };
+  const handleAjustarQuantidade = (id: string, delta: number) =>
+    mutateApi('/api/estoque', { action: 'ajustar_quantidade', id, delta }, 'POST');
+
+  const handleNovoItemEstoque = (dados: any) =>
+    mutateApi('/api/estoque', dados, 'POST');
+
+  const handleEditarItemEstoque = (dados: any) =>
+    mutateApi('/api/estoque', { action: 'editar', ...dados }, 'POST');
+
+  const handleExcluirItemEstoque = (id: string) =>
+    mutateApi('/api/estoque', { action: 'excluir', id }, 'POST');
+
+  const handleNovoCliente = (dados: any) =>
+    mutateApi('/api/clientes', dados, 'POST');
+
+  const handleEditarCliente = (dados: any) =>
+    mutateApi('/api/clientes', dados, 'POST');
 
   const handleToggleIa = async () => {
-    try {
-      const res = await fetch('/api/whatsapp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'toggle_ia' })
-      });
-      const data = await res.json();
-      setConfiguracoes(prev => ({ ...prev, iaAtiva: data.iaAtiva }));
-    } catch (error) {
-      console.error(error);
+    const res = await mutateApi('/api/whatsapp', { action: 'toggle_ia' }, 'POST');
+    if (res.ok && res.data?.iaAtiva !== undefined) {
+      setConfiguracoes(prev => ({ ...prev, iaAtiva: res.data.iaAtiva }));
     }
+    return res;
   };
 
-  const handleSalvarConfig = async (config: Partial<Configuracoes>) => {
-    try {
-      const res = await fetch('/api/whatsapp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'update_config', ...config })
-      });
-      if (res.ok) carregarDados();
-    } catch (error) {
-      console.error(error);
-    }
-  };
+  const handleSalvarConfig = (config: Partial<Configuracoes>) =>
+    mutateApi('/api/whatsapp', { action: 'update_config', ...config }, 'POST');
 
-  const handleConfirmarPixPedido = async (id: string) => {
-    try {
-      const res = await fetch(`/api/pedidos/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'confirmar_pix' })
-      });
-      if (res.ok) carregarDados();
-    } catch (error) {
-      console.error("Erro ao confirmar PIX do pedido:", error);
-    }
-  };
+  const handleConfirmarPixPedido = (id: string) =>
+    mutateApi(`/api/pedidos/${id}`, { action: 'confirmar_pix' }, 'PATCH');
 
-  const handleAtualizarStatusPedido = async (id: string, status: Pedido['status'], rastreio?: string) => {
-    try {
-      const res = await fetch(`/api/pedidos/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status, rastreio })
-      });
-      if (res.ok) carregarDados();
-    } catch (error) {
-      console.error("Erro ao atualizar status do pedido:", error);
-    }
-  };
+  const handleAtualizarStatusPedido = (id: string, status: Pedido['status'], rastreio?: string) =>
+    mutateApi(`/api/pedidos/${id}`, { status, rastreio }, 'PATCH');
 
-  const handleNovoPedido = async (dados: any) => {
-    try {
-      const res = await fetch('/api/pedidos', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(dados)
-      });
-      if (res.ok) carregarDados();
-    } catch (error) {
-      console.error("Erro ao criar pedido manual:", error);
-    }
-  };
+  const handleNovoPedido = (dados: any) =>
+    mutateApi('/api/pedidos', dados, 'POST');
 
-  const handleSalvarFreteConfig = async (frete: any) => {
-    try {
-      const res = await fetch('/api/whatsapp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'update_config', frete })
-      });
-      if (res.ok) carregarDados();
-    } catch (error) {
-      console.error("Erro ao salvar regras de frete:", error);
-    }
-  };
+  const handleSalvarFreteConfig = (frete: any) =>
+    mutateApi('/api/whatsapp', { action: 'update_config', frete }, 'POST');
 
   const qtdAguardandoSinal = agendamentos.filter(a => a.status === 'aguardando_sinal').length;
   const qtdEstoqueAlerta = estoque.filter(e => e.quantidade <= e.minimoAlerta).length;

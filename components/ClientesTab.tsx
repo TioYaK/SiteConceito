@@ -34,8 +34,8 @@ import { Cliente } from '@/lib/store';
 
 interface ClientesTabProps {
   clientes: Cliente[];
-  onNovoCliente: (cliente: Partial<Cliente>) => void;
-  onEditarCliente: (cliente: Partial<Cliente>) => void;
+  onNovoCliente: (cliente: Partial<Cliente>) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onEditarCliente: (cliente: Partial<Cliente>) => Promise<{ ok: boolean; error?: string } | void> | void;
   onRecarregarClientes?: () => void;
 }
 
@@ -420,7 +420,7 @@ export function ClientesTab({
     setModalAberto(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!nome.trim() || !telefone.trim()) return;
 
@@ -438,10 +438,13 @@ export function ClientesTab({
       observacoes: observacoes.trim()
     };
 
-    if (clienteSelecionado) {
-      onEditarCliente({ id: clienteSelecionado.id, ...payload });
-    } else {
-      onNovoCliente(payload);
+    const result = clienteSelecionado
+      ? await onEditarCliente({ id: clienteSelecionado.id, ...payload })
+      : await onNovoCliente(payload);
+
+    if (result && result.ok === false) {
+      alert(result.error || 'Não foi possível salvar a cliente.');
+      return;
     }
 
     setModalAberto(false);

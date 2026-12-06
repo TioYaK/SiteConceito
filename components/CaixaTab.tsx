@@ -26,7 +26,7 @@ interface CaixaTabProps {
     valor: number;
     formaPagamento: 'pix' | 'dinheiro' | 'cartao_credito';
     categoria: any;
-  }) => void;
+  }) => Promise<{ ok: boolean; error?: string } | void> | void;
 }
 
 export function CaixaTab({ transacoes, onNovaTransacao }: CaixaTabProps) {
@@ -62,17 +62,22 @@ export function CaixaTab({ transacoes, onNovaTransacao }: CaixaTabProps) {
     .filter(t => t.tipo === 'entrada' && t.formaPagamento === 'dinheiro')
     .reduce((acc, t) => acc + t.valor, 0);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!descricao.trim() || !valor) return;
 
-    onNovaTransacao({
+    const result = await onNovaTransacao({
       tipo: tipoModal,
       descricao: descricao.trim(),
       valor: parseFloat(valor.replace(',', '.')),
       formaPagamento,
       categoria: tipoModal === 'entrada' ? 'servico_balcao' : 'custo_insumos'
     });
+
+    if (result && result.ok === false) {
+      alert(result.error || 'Não foi possível salvar o lançamento.');
+      return;
+    }
 
     setDescricao('');
     setValor('');

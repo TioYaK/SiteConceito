@@ -16,7 +16,7 @@ interface ModalNovoAgendamentoProps {
     horario: string;
     sinalPago: boolean;
     observacoes: string;
-  }) => void;
+  }) => Promise<{ ok: boolean; error?: string } | void> | void;
 }
 
 export function ModalNovoAgendamento({
@@ -37,19 +37,24 @@ export function ModalNovoAgendamento({
 
   const servicoSelecionado = servicos.find(s => s.id === servicoId) || servicos[0];
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!clienteNome.trim()) return;
 
-    onSalvar({
+    const result = await onSalvar({
       clienteNome: clienteNome.trim(),
       clienteTelefone: clienteTelefone.trim() || '5511999999999',
-      servicoId: servicoSelecionado.id,
+      servicoId: servicoSelecionado?.id || 'custom',
       data,
       horario,
       sinalPago,
       observacoes: observacoes.trim()
     });
+
+    if (result && result.ok === false) {
+      alert(result.error || 'Não foi possível criar o agendamento.');
+      return;
+    }
 
     setClienteNome('');
     setClienteTelefone('');

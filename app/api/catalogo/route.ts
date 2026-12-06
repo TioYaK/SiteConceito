@@ -20,5 +20,7 @@ export async function GET() {
     produtos: db.estoque.filter(e => e.tipo === 'venda_balcao')
   };
 
-  return NextResponse.json(infoPublica);
+  return NextResponse.json(infoPublica, {
+    headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' }
+  });
 }

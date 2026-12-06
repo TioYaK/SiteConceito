@@ -16,7 +16,7 @@ export function LoginScreen({ onLogin, nomeEmpresa }: LoginScreenProps) {
   const [carregando, setCarregando] = useState(false);
   const [erro, setErro] = useState('');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErro('');
 
@@ -28,25 +28,24 @@ export function LoginScreen({ onLogin, nomeEmpresa }: LoginScreenProps) {
       return;
     }
 
-    if (emailLimpo !== 'buia.buia@hotmail.com') {
-      setErro('E-mail não autorizado. Digite seu e-mail cadastrado (buia.buia@hotmail.com).');
-      return;
-    }
-
-    if (senhaLimpa !== 'bruna2026' && senhaLimpa !== '123456') {
-      setErro('Senha incorreta. Verifique os dados digitados.');
-      return;
-    }
-
     setCarregando(true);
-    setTimeout(() => {
-      onLogin({
-        nome: 'Bruna Meireles',
-        email: 'buia.buia@hotmail.com',
-        cargo: 'Proprietária & Master Lash'
+    try {
+      const res = await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: emailLimpo, senha: senhaLimpa })
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.usuario) {
+        setErro(data?.error || 'E-mail ou senha incorretos.');
+        return;
+      }
+      onLogin(data.usuario);
+    } catch {
+      setErro('Erro de conexão ao verificar suas credenciais.');
+    } finally {
       setCarregando(false);
-    }, 400);
+    }
   };
 
   return (
