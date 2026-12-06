@@ -418,22 +418,19 @@ export async function getDb(): Promise<AppData> {
 
 export async function saveDb(data: AppData): Promise<void> {
   if (supabase) {
-    try {
-      const { error } = await supabase
-        .from('app_data')
-        .upsert({
-          id: 'studio_data',
-          data,
-          updated_at: new Date().toISOString()
-        });
+    const { error } = await supabase
+      .from('app_data')
+      .upsert({
+        id: 'studio_data',
+        data,
+        updated_at: new Date().toISOString()
+      });
 
-      if (!error) {
-        return;
-      }
+    if (error) {
       console.error("Erro ao persistir no Supabase:", error);
-    } catch (err) {
-      console.error("Erro de conexão ao salvar no Supabase:", err);
+      throw new Error(`Falha ao salvar no banco de dados: ${error.message}`);
     }
+    return;
   }
 
   saveDbSync(data);

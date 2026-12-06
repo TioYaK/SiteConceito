@@ -1,9 +1,14 @@
 import { NextResponse } from 'next/server';
 import { getDb, saveDb, Servico } from '@/lib/store';
 
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+
 export async function GET() {
   const db = await getDb();
-  return NextResponse.json(db.servicos);
+  return NextResponse.json(db.servicos, {
+    headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' }
+  });
 }
 
 export async function POST(request: Request) {
@@ -38,10 +43,14 @@ export async function POST(request: Request) {
       }
     }
 
+    if (!body?.nome || !String(body.nome).trim()) {
+      return NextResponse.json({ error: 'Informe o nome do procedimento.' }, { status: 400 });
+    }
+
     // 3. Ação de Cadastrar Novo Serviço
     const novoServico: Servico = {
       id: `srv-${Date.now()}`,
-      nome: body.nome,
+      nome: String(body.nome).trim(),
       descricao: body.descricao || '',
       duracaoMinutos: Number(body.duracaoMinutos || 60),
       precoTotal: Number(body.precoTotal || 0),
@@ -54,7 +63,7 @@ export async function POST(request: Request) {
     db.servicos.push(novoServico);
     await saveDb(db);
     return NextResponse.json(novoServico, { status: 201 });
-  } catch (error) {
-    return NextResponse.json({ error: 'Erro ao gerenciar serviços' }, { status: 500 });
+  } catch (error: any) {
+    return NextResponse.json({ error: error?.message || 'Erro ao gerenciar serviços' }, { status: 500 });
   }
 }

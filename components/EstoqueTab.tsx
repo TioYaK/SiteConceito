@@ -25,6 +25,7 @@ import {
   Upload
 } from 'lucide-react';
 import { ItemEstoque } from '@/lib/store';
+import { compressImageFileToDataUrl } from '@/lib/imageCompress';
 
 const PRESETS_FOTOS_PRODUTOS = [
   {
@@ -127,17 +128,16 @@ export function EstoqueTab({
     setModalAberto(true);
   };
 
-  const handleUploadFotoLocal = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadFotoLocal = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      if (event.target?.result) {
-        setImagemUrl(event.target.result as string);
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressedDataUrl = await compressImageFileToDataUrl(file);
+      setImagemUrl(compressedDataUrl);
+    } catch {
+      alert('Não foi possível processar a foto selecionada.');
+    }
   };
 
   const handleExcluir = (id: string, nomeItem: string) => {

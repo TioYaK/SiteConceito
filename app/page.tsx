@@ -121,13 +121,13 @@ export default function Home() {
   const carregarDados = async () => {
     try {
       const [resAg, resSrv, resCx, resEst, resWpp, resCli, resPed] = await Promise.all([
-        fetch('/api/agendamentos'),
-        fetch('/api/servicos'),
-        fetch('/api/caixa'),
-        fetch('/api/estoque'),
-        fetch('/api/whatsapp'),
-        fetch('/api/clientes'),
-        fetch('/api/pedidos')
+        fetch('/api/agendamentos', { cache: 'no-store' }),
+        fetch('/api/servicos', { cache: 'no-store' }),
+        fetch('/api/caixa', { cache: 'no-store' }),
+        fetch('/api/estoque', { cache: 'no-store' }),
+        fetch('/api/whatsapp', { cache: 'no-store' }),
+        fetch('/api/clientes', { cache: 'no-store' }),
+        fetch('/api/pedidos', { cache: 'no-store' })
       ]);
 
       const [dataAg, dataSrv, dataCx, dataEst, dataWpp, dataCli, dataPed] = await Promise.all([
@@ -244,44 +244,37 @@ export default function Home() {
     }
   };
 
-  const handleNovoServico = async (dados: any) => {
+  const postServicoAction = async (payload: any): Promise<{ ok: boolean; error?: string }> => {
     try {
       const res = await fetch('/api/servicos', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(dados)
+        body: JSON.stringify(payload)
       });
-      if (res.ok) carregarDados();
-    } catch (error) {
+      if (!res.ok) {
+        if (res.status === 413) {
+          return { ok: false, error: 'A foto enviada ficou muito pesada. Escolha outra foto menor ou cole um link.' };
+        }
+        let msg = `Falha ao salvar (HTTP ${res.status}).`;
+        try {
+          const errData = await res.json();
+          if (errData?.error) msg = errData.error;
+        } catch {}
+        return { ok: false, error: msg };
+      }
+      await carregarDados();
+      return { ok: true };
+    } catch (error: any) {
       console.error(error);
+      return { ok: false, error: error?.message || 'Erro de conexão ao salvar o procedimento.' };
     }
   };
 
-  const handleEditarServico = async (dados: any) => {
-    try {
-      const res = await fetch('/api/servicos', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'editar', ...dados })
-      });
-      if (res.ok) carregarDados();
-    } catch (error) {
-      console.error(error);
-    }
-  };
+  const handleNovoServico = (dados: any) => postServicoAction(dados);
 
-  const handleExcluirServico = async (id: string) => {
-    try {
-      const res = await fetch('/api/servicos', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'excluir', id })
-      });
-      if (res.ok) carregarDados();
-    } catch (error) {
-      console.error(error);
-    }
-  };
+  const handleEditarServico = (dados: any) => postServicoAction({ action: 'editar', ...dados });
+
+  const handleExcluirServico = (id: string) => postServicoAction({ action: 'excluir', id });
 
   const handleAjustarQuantidade = async (id: string, delta: number) => {
     try {

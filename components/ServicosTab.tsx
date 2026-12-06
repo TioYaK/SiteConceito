@@ -20,12 +20,15 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { Servico } from '@/lib/store';
+import { compressImageFileToDataUrl } from '@/lib/imageCompress';
+
+type ActionResult = { ok: boolean; error?: string } | void;
 
 interface ServicosTabProps {
   servicos: Servico[];
-  onNovoServico: (servico: Partial<Servico>) => void;
-  onEditarServico?: (servico: Partial<Servico> & { id: string }) => void;
-  onExcluirServico?: (id: string) => void;
+  onNovoServico: (servico: Partial<Servico>) => Promise<ActionResult> | ActionResult;
+  onEditarServico?: (servico: Partial<Servico> & { id: string }) => Promise<ActionResult> | ActionResult;
+  onExcluirServico?: (id: string) => Promise<ActionResult> | ActionResult;
 }
 
 // Sugestões de imagens profissionais de alta definição para beleza
@@ -80,6 +83,9 @@ export function ServicosTab({
   const [descricao, setDescricao] = useState('');
   const [imagemUrl, setImagemUrl] = useState('');
   const [ativo, setAtivo] = useState(true);
+  const [salvando, setSalvando] = useState(false);
+  const [comprimindoFoto, setComprimindoFoto] = useState(false);
+  const [erroForm, setErroForm] = useState('');
 
   const abrirModalNovo = () => {
     setServicoEditando(null);
@@ -91,6 +97,8 @@ export function ServicosTab({
     setDescricao('');
     setImagemUrl('');
     setAtivo(true);
+    setErroForm('');
+    setSalvando(false);
     setModalAberto(true);
   };
 
@@ -104,54 +112,88 @@ export function ServicosTab({
     setDescricao(s.descricao || '');
     setImagemUrl(s.imagemUrl || '');
     setAtivo(s.ativo !== false);
+    setErroForm('');
+    setSalvando(false);
     setModalAberto(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!nome.trim() || !precoTotal) return;
+    if (salvando || comprimindoFoto) return;
+    if (!nome.trim() || !precoTotal) {
+      setErroForm('Preencha o nome e o preço total do procedimento.');
+      return;
+    }
+
+    const preco = parseFloat(precoTotal.replace(',', '.'));
+    const sinal = parseFloat((valorSinal || '30').replace(',', '.'));
+    if (Number.isNaN(preco) || preco < 0) {
+      setErroForm('Informe um preço total válido.');
+      return;
+    }
 
     const dados = {
       nome: nome.trim(),
       categoria,
       duracaoMinutos: Number(duracaoMinutos),
-      precoTotal: parseFloat(precoTotal.replace(',', '.')),
-      valorSinal: parseFloat((valorSinal || '30').replace(',', '.')),
+      precoTotal: preco,
+      valorSinal: Number.isNaN(sinal) ? 30 : sinal,
       descricao: descricao.trim() || 'Procedimento profissional personalizado.',
       imagemUrl: imagemUrl.trim() || undefined,
       ativo
     };
 
-    if (servicoEditando && onEditarServico) {
-      onEditarServico({ id: servicoEditando.id, ...dados });
-    } else {
-      onNovoServico(dados);
-    }
+    setSalvando(true);
+    setErroForm('');
+    try {
+      const result = (servicoEditando && onEditarServico)
+        ? await onEditarServico({ id: servicoEditando.id, ...dados })
+        : await onNovoServico(dados);
 
-    setModalAberto(false);
-  };
-
-  const handleExcluir = (id: string, nomeServico: string) => {
-    if (confirm(`Tem certeza que deseja remover o serviço "${nomeServico}"?`)) {
-      if (onExcluirServico) {
-        onExcluirServico(id);
+      if (result && result.ok === false) {
+        setErroForm(result.error || 'Não foi possível salvar o procedimento.');
+        return;
       }
       setModalAberto(false);
+    } catch (err: any) {
+      setErroForm(err?.message || 'Erro inesperado ao salvar o procedimento.');
+    } finally {
+      setSalvando(false);
     }
   };
 
-  const handleUploadFotoLocal = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleExcluir = async (id: string, nomeServico: string) => {
+    if (salvando) return;
+    if (confirm(`Tem certeza que deseja remover o serviço "${nomeServico}"?`)) {
+      setSalvando(true);
+      setErroForm('');
+      try {
+        const result = onExcluirServico ? await onExcluirServico(id) : undefined;
+        if (result && result.ok === false) {
+          setErroForm(result.error || 'Erro ao excluir o procedimento.');
+          return;
+        }
+        setModalAberto(false);
+      } finally {
+        setSalvando(false);
+      }
+    }
+  };
+
+  const handleUploadFotoLocal = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    // Converte a foto para Data URL (Base64) leve
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      if (event.target?.result) {
-        setImagemUrl(event.target.result as string);
-      }
-    };
-    reader.readAsDataURL(file);
+    setComprimindoFoto(true);
+    setErroForm('');
+    try {
+      const compressedDataUrl = await compressImageFileToDataUrl(file);
+      setImagemUrl(compressedDataUrl);
+    } catch {
+      setErroForm('Não foi possível processar a imagem selecionada.');
+    } finally {
+      setComprimindoFoto(false);
+    }
   };
 
   const getIconeCategoria = (cat: string) => {
@@ -347,7 +389,7 @@ export function ServicosTab({
                 <div className="space-y-2">
                   <div className="flex gap-2">
                     <input
-                      type="url"
+                      type="text"
                       placeholder="Cole o link da foto (URL da internet, Instagram, Imgur etc.)"
                       value={imagemUrl}
                       onChange={(e) => setImagemUrl(e.target.value)}
@@ -509,13 +551,20 @@ export function ServicosTab({
                 </label>
               </div>
 
+              {erroForm && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                  {erroForm}
+                </div>
+              )}
+
               {/* Botões de Ação */}
               <div className="flex items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                 {servicoEditando && (
                   <button
                     type="button"
+                    disabled={salvando}
                     onClick={() => handleExcluir(servicoEditando.id, servicoEditando.nome)}
-                    className="px-3.5 py-3 rounded-2xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 font-bold text-xs hover:bg-rose-100 dark:hover:bg-rose-900/50 transition cursor-pointer flex items-center gap-1.5"
+                    className="px-3.5 py-3 rounded-2xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 font-bold text-xs hover:bg-rose-100 dark:hover:bg-rose-900/50 transition cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
                   >
                     <Trash2 className="w-4 h-4" />
                     <span>Excluir</span>
@@ -524,9 +573,14 @@ export function ServicosTab({
 
                 <button
                   type="submit"
-                  className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm py-3 rounded-2xl shadow-lg shadow-emerald-200 dark:shadow-none transition cursor-pointer"
+                  disabled={salvando || comprimindoFoto}
+                  className="flex-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-sm py-3 rounded-2xl shadow-lg shadow-emerald-200 dark:shadow-none transition cursor-pointer"
                 >
-                  {servicoEditando ? 'Salvar Alterações ✨' : 'Cadastrar Serviço ✨'}
+                  {comprimindoFoto
+                    ? 'Processando foto...'
+                    : salvando
+                      ? 'Salvando...'
+                      : (servicoEditando ? 'Salvar Alterações ✨' : 'Cadastrar Serviço ✨')}
                 </button>
               </div>
             </form>

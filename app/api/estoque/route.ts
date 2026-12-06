@@ -1,9 +1,14 @@
 import { NextResponse } from 'next/server';
 import { getDb, saveDb, ItemEstoque } from '@/lib/store';
 
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+
 export async function GET() {
   const db = await getDb();
-  return NextResponse.json(db.estoque);
+  return NextResponse.json(db.estoque, {
+    headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' }
+  });
 }
 
 export async function POST(request: Request) {
