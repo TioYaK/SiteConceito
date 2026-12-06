@@ -1,9 +1,19 @@
 import { NextResponse } from 'next/server';
-import { mutateDb, TransacaoCaixa } from '@/lib/store';
+import { mutateDb, TransacaoCaixa, Agendamento } from '@/lib/store';
 import { requireAdmin } from '@/lib/auth';
+import { verificarConflitoHorario } from '@/lib/studioUtils';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
+
+interface PatchAgendamentoOutcome {
+  notFound?: boolean;
+  deleted?: boolean;
+  conflict?: boolean;
+  error?: string;
+  sugestoes?: string[];
+  agendamento?: Agendamento;
+}
 
 export async function PATCH(
   request: Request,
@@ -16,9 +26,14 @@ export async function PATCH(
     const { id } = params;
     const body = await request.json();
 
-    const updated = await mutateDb((db) => {
+    const outcome = await mutateDb<PatchAgendamentoOutcome>((db) => {
       const index = db.agendamentos.findIndex(a => a.id === id);
-      if (index === -1) return { result: null, changed: false };
+      if (index === -1) return { result: { notFound: true }, changed: false };
+
+      if (body.action === 'excluir') {
+        db.agendamentos.splice(index, 1);
+        return { result: { deleted: true } };
+      }
 
       const agendamento = db.agendamentos[index];
 
@@ -57,17 +72,56 @@ export async function PATCH(
       } else if (body.action === 'cancelar') {
         agendamento.status = 'cancelado';
         agendamento.observacoes = (agendamento.observacoes ? agendamento.observacoes + ' | ' : '') + 'Agendamento cancelado.';
+      } else if (body.action === 'remarcar') {
+        const novaData = body.data || agendamento.data;
+        const novoHorario = body.horario || agendamento.horario;
+        const duracao = agendamento.duracaoMinutos || 60;
+
+        if (!body.forcarSobreposicao) {
+          const check = verificarConflitoHorario(
+            db.agendamentos,
+            novaData,
+            novoHorario,
+            duracao,
+            agendamento.id,
+            db.configuracoes.horarioAbertura,
+            db.configuracoes.horarioFechamento
+          );
+          if (check.conflito && check.agendamento) {
+            return {
+              changed: false,
+              result: {
+                conflict: true,
+                error: `Horário indisponível: ${check.agendamento.clienteNome} já está agendada das ${check.agendamento.horario} às ${check.fimExistente}.`,
+                sugestoes: check.sugestoes
+              }
+            };
+          }
+        }
+
+        agendamento.data = novaData;
+        agendamento.horario = novoHorario;
+        if (body.observacoes !== undefined) agendamento.observacoes = body.observacoes;
       } else {
         Object.assign(agendamento, body);
       }
 
-      return { result: agendamento };
+      return { result: { agendamento } };
     });
 
-    if (!updated) {
+    if ((outcome as any).notFound) {
       return NextResponse.json({ error: 'Agendamento não encontrado' }, { status: 404 });
     }
-    return NextResponse.json(updated);
+    if ((outcome as any).conflict) {
+      return NextResponse.json(
+        { error: (outcome as any).error, sugestoes: (outcome as any).sugestoes },
+        { status: 409 }
+      );
+    }
+    if ((outcome as any).deleted) {
+      return NextResponse.json({ sucesso: true });
+    }
+    return NextResponse.json((outcome as any).agendamento);
   } catch (error: any) {
     return NextResponse.json({ error: error?.message || 'Erro ao atualizar agendamento' }, { status: 500 });
   }

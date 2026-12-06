@@ -18,7 +18,8 @@ import {
   ListFilter,
   CreditCard,
   Send,
-  ExternalLink
+  ExternalLink,
+  Edit3
 } from 'lucide-react';
 import { Agendamento } from '@/lib/store';
 
@@ -27,6 +28,7 @@ interface AgendaTabProps {
   onConfirmarSinal: (id: string) => void;
   onConcluirAtendimento: (id: string, formaPagamento: string) => void;
   onCancelar: (id: string) => void;
+  onRemarcar?: (id: string, data: string, horario: string) => Promise<{ ok: boolean; error?: string } | void> | void;
   onNovoAgendamento: () => void;
 }
 
@@ -37,6 +39,7 @@ export function AgendaTab({
   onConfirmarSinal,
   onConcluirAtendimento,
   onCancelar,
+  onRemarcar,
   onNovoAgendamento
 }: AgendaTabProps) {
   const dataHojeObj = new Date();
@@ -48,6 +51,38 @@ export function AgendaTab({
   const [modalConcluirId, setModalConcluirId] = useState<string | null>(null);
   const [formaPgtoRestante, setFormaPgtoRestante] = useState<'pix' | 'cartao_credito' | 'dinheiro'>('pix');
   const [copiadoId, setCopiadoId] = useState<string | null>(null);
+
+  // Estados de Remarcação
+  const [agRemarcar, setAgRemarcar] = useState<Agendamento | null>(null);
+  const [remarcarData, setRemarcarData] = useState('');
+  const [remarcarHorario, setRemarcarHorario] = useState('');
+  const [remarcarErro, setRemarcarErro] = useState('');
+  const [remarcando, setRemarcando] = useState(false);
+
+  const abrirModalRemarcar = (ag: Agendamento) => {
+    setAgRemarcar(ag);
+    setRemarcarData(ag.data);
+    setRemarcarHorario(ag.horario);
+    setRemarcarErro('');
+    setRemarcando(false);
+  };
+
+  const handleConfirmarRemarcar = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!agRemarcar || !onRemarcar || remarcando) return;
+    setRemarcando(true);
+    setRemarcarErro('');
+    try {
+      const res = await onRemarcar(agRemarcar.id, remarcarData, remarcarHorario);
+      if (res && res.ok === false) {
+        setRemarcarErro(res.error || 'Horário indisponível.');
+        return;
+      }
+      setAgRemarcar(null);
+    } finally {
+      setRemarcando(false);
+    }
+  };
 
   // Estados do Link Mercado Pago
   const [modalMpAgendamentoAberto, setModalMpAgendamentoAberto] = useState(false);
@@ -696,9 +731,33 @@ export function AgendaTab({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 flex-wrap justify-end">
                       {!isConcluido && !isCancelado && (
                         <>
+                          {a.clienteTelefone && (
+                            <a
+                              href={`https://wa.me/${a.clienteTelefone.replace(/\D/g, '')}?text=${encodeURIComponent(
+                                `Olá, ${a.clienteNome}! ✨ Passando para lembrar do seu atendimento de *${a.servicoNome}* agendado para *${a.data.split('-').reverse().join('/')}* às *${a.horario}*. Te esperamos no Studio! 💕`
+                              )}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="p-1.5 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-lg transition cursor-pointer"
+                              title="Enviar Lembrete no WhatsApp"
+                            >
+                              <MessageSquare className="w-4 h-4" />
+                            </a>
+                          )}
+
+                          {onRemarcar && (
+                            <button
+                              onClick={() => abrirModalRemarcar(a)}
+                              className="p-1.5 text-slate-500 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400 rounded-lg hover:bg-sky-50 dark:hover:bg-sky-950/40 transition cursor-pointer"
+                              title="Remarcar data ou horário"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                          )}
+
                           <button
                             onClick={() => setModalConcluirId(a.id)}
                             className="inline-flex items-center gap-1 bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-bold px-3 py-1.5 rounded-xl transition cursor-pointer shadow-sm"
@@ -908,6 +967,62 @@ export function AgendaTab({
                 Não foi possível gerar o link de pagamento.
               </div>
             )}
+          </div>
+        </div>
+      )}
+      {/* Modal de Remarcação de Horário */}
+      {agRemarcar && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 sm:p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-sm p-5 shadow-2xl space-y-4 border border-slate-200 dark:border-slate-800">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="font-bold text-slate-800 dark:text-white text-base">Remarcar Horário</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">{agRemarcar.clienteNome} • {agRemarcar.servicoNome}</p>
+              </div>
+              <button
+                onClick={() => setAgRemarcar(null)}
+                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-full"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmarRemarcar} className="space-y-3">
+              <div>
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">Nova Data</label>
+                <input
+                  type="date"
+                  required
+                  value={remarcarData}
+                  onChange={(e) => setRemarcarData(e.target.value)}
+                  className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-800 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">Novo Horário</label>
+                <input
+                  type="time"
+                  required
+                  value={remarcarHorario}
+                  onChange={(e) => setRemarcarHorario(e.target.value)}
+                  className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-800 dark:text-white"
+                />
+              </div>
+
+              {remarcarErro && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                  {remarcarErro}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={remarcando}
+                className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-sm py-2.5 rounded-2xl transition cursor-pointer"
+              >
+                {remarcando ? 'Verificando agenda...' : 'Confirmar Remarcação'}
+              </button>
+            </form>
           </div>
         </div>
       )}

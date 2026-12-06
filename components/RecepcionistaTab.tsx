@@ -30,8 +30,8 @@ import { Configuracoes } from '@/lib/store';
 
 interface RecepcionistaTabProps {
   configuracoes: Configuracoes;
-  onToggleIa: () => void;
-  onSalvarConfig: (config: Partial<Configuracoes>) => void;
+  onToggleIa: () => Promise<{ ok: boolean; error?: string } | void> | void;
+  onSalvarConfig: (config: Partial<Configuracoes>) => Promise<{ ok: boolean; error?: string } | void> | void;
   onMensagemSimuladaEnviada?: () => void;
 }
 
@@ -68,7 +68,9 @@ export function RecepcionistaTab({
   const [testandoGemini, setTestandoGemini] = useState(false);
   const [resultadoTesteGemini, setResultadoTesteGemini] = useState<{ sucesso: boolean; mensagem?: string; erro?: string } | null>(null);
   const [motorAtivoNoChat, setMotorAtivoNoChat] = useState<string>(
-    configuracoes.groqApiKey ? 'groq_ia' : (configuracoes.geminiApiKey ? 'google_gemini' : 'local')
+    (configuracoes.groqApiKey || configuracoes.usandoGroq)
+      ? 'groq_ia'
+      : ((configuracoes.geminiApiKey || configuracoes.usandoGemini) ? 'google_gemini' : 'local')
   );
 
   // Estados do Mercado Pago
@@ -81,15 +83,15 @@ export function RecepcionistaTab({
   const [salvandoMp, setSalvandoMp] = useState(false);
 
   // Estados do Endereço do Studio
-  const [logradouroInput, setLogradouroInput] = useState(configuracoes.endereco?.logradouro || 'Rua Augusta');
-  const [numeroInput, setNumeroInput] = useState(configuracoes.endereco?.numero || '1500');
-  const [complementoInput, setComplementoInput] = useState(configuracoes.endereco?.complemento || 'Sala 32');
-  const [bairroInput, setBairroInput] = useState(configuracoes.endereco?.bairro || 'Consolação');
-  const [cidadeInput, setCidadeInput] = useState(configuracoes.endereco?.cidade || 'São Paulo');
-  const [estadoInput, setEstadoInput] = useState(configuracoes.endereco?.estado || 'SP');
-  const [cepInput, setCepInput] = useState(configuracoes.endereco?.cep || '01304-001');
-  const [pontoReferenciaInput, setPontoReferenciaInput] = useState(configuracoes.endereco?.pontoReferencia || 'Próximo à estação Consolação do Metrô (Linha Verde)');
-  const [linkMapsInput, setLinkMapsInput] = useState(configuracoes.endereco?.linkMaps || 'https://maps.google.com/?q=Rua+Augusta,+1500+-+Consola%C3%A7%C3%A3o,+S%C3%A3o+Paulo+-+SP');
+  const [logradouroInput, setLogradouroInput] = useState(configuracoes.endereco?.logradouro || '');
+  const [numeroInput, setNumeroInput] = useState(configuracoes.endereco?.numero || '');
+  const [complementoInput, setComplementoInput] = useState(configuracoes.endereco?.complemento || '');
+  const [bairroInput, setBairroInput] = useState(configuracoes.endereco?.bairro || '');
+  const [cidadeInput, setCidadeInput] = useState(configuracoes.endereco?.cidade || '');
+  const [estadoInput, setEstadoInput] = useState(configuracoes.endereco?.estado || '');
+  const [cepInput, setCepInput] = useState(configuracoes.endereco?.cep || '');
+  const [pontoReferenciaInput, setPontoReferenciaInput] = useState(configuracoes.endereco?.pontoReferencia || '');
+  const [linkMapsInput, setLinkMapsInput] = useState(configuracoes.endereco?.linkMaps || '');
   const [buscandoCep, setBuscandoCep] = useState(false);
   const [salvandoEndereco, setSalvandoEndereco] = useState(false);
   const [enderecoSalvoComSucesso, setEnderecoSalvoComSucesso] = useState(false);
@@ -142,7 +144,7 @@ export function RecepcionistaTab({
   }, [modalQrAberto, onMensagemSimuladaEnviada]);
 
   const handleTestarGroq = async () => {
-    if (!groqApiKeyInput.trim()) {
+    if (!groqApiKeyInput.trim() && !configuracoes.usandoGroq) {
       setResultadoTesteGroq({ sucesso: false, erro: 'Digite ou cole sua chave de API do Groq antes de testar.' });
       return;
     }
@@ -154,7 +156,7 @@ export function RecepcionistaTab({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'testar_groq',
-          groqApiKey: groqApiKeyInput.trim(),
+          groqApiKey: groqApiKeyInput.trim() || undefined,
           modeloGroq: modeloGroqInput
         })
       });
@@ -162,8 +164,8 @@ export function RecepcionistaTab({
       if (res.ok && data.sucesso) {
         setResultadoTesteGroq({ sucesso: true, mensagem: data.mensagem });
         setMotorAtivoNoChat('groq_ia');
-        onSalvarConfig({
-          groqApiKey: groqApiKeyInput.trim(),
+        await onSalvarConfig({
+          ...(groqApiKeyInput.trim() ? { groqApiKey: groqApiKeyInput.trim() } : {}),
           modeloGroq: modeloGroqInput
         });
       } else {
@@ -176,19 +178,23 @@ export function RecepcionistaTab({
     }
   };
 
-  const handleSalvarGroq = (e: React.FormEvent) => {
+  const handleSalvarGroq = async (e: React.FormEvent) => {
     e.preventDefault();
-    onSalvarConfig({
-      groqApiKey: groqApiKeyInput.trim(),
+    const res = await onSalvarConfig({
+      ...(groqApiKeyInput.trim() ? { groqApiKey: groqApiKeyInput.trim() } : {}),
       modeloGroq: modeloGroqInput
     });
-    setMotorAtivoNoChat(groqApiKeyInput.trim() ? 'groq_ia' : (geminiApiKeyInput.trim() ? 'google_gemini' : 'local'));
+    if (res && res.ok === false) {
+      setResultadoTesteGroq({ sucesso: false, erro: res.error || 'Falha ao salvar configuração do Groq.' });
+      return;
+    }
+    setMotorAtivoNoChat((groqApiKeyInput.trim() || configuracoes.usandoGroq) ? 'groq_ia' : ((geminiApiKeyInput.trim() || configuracoes.usandoGemini) ? 'google_gemini' : 'local'));
     setResultadoTesteGroq({ sucesso: true, mensagem: 'Configuração do Groq AI salva com sucesso!' });
     setTimeout(() => setResultadoTesteGroq(null), 3500);
   };
 
   const handleTestarGemini = async () => {
-    if (!geminiApiKeyInput.trim()) {
+    if (!geminiApiKeyInput.trim() && !configuracoes.usandoGemini) {
       setResultadoTesteGemini({ sucesso: false, erro: 'Digite ou cole sua chave de API do Google Gemini antes de testar.' });
       return;
     }
@@ -200,7 +206,7 @@ export function RecepcionistaTab({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'testar_gemini',
-          geminiApiKey: geminiApiKeyInput.trim(),
+          geminiApiKey: geminiApiKeyInput.trim() || undefined,
           modeloGemini: modeloGeminiInput
         })
       });
@@ -208,8 +214,8 @@ export function RecepcionistaTab({
       if (res.ok && data.sucesso) {
         setResultadoTesteGemini({ sucesso: true, mensagem: data.mensagem });
         setMotorAtivoNoChat('google_gemini');
-        onSalvarConfig({
-          geminiApiKey: geminiApiKeyInput.trim(),
+        await onSalvarConfig({
+          ...(geminiApiKeyInput.trim() ? { geminiApiKey: geminiApiKeyInput.trim() } : {}),
           modeloGemini: modeloGeminiInput
         });
       } else {
@@ -222,19 +228,23 @@ export function RecepcionistaTab({
     }
   };
 
-  const handleSalvarGemini = (e: React.FormEvent) => {
+  const handleSalvarGemini = async (e: React.FormEvent) => {
     e.preventDefault();
-    onSalvarConfig({
-      geminiApiKey: geminiApiKeyInput.trim(),
+    const res = await onSalvarConfig({
+      ...(geminiApiKeyInput.trim() ? { geminiApiKey: geminiApiKeyInput.trim() } : {}),
       modeloGemini: modeloGeminiInput
     });
-    setMotorAtivoNoChat(geminiApiKeyInput.trim() ? 'google_gemini' : 'local');
+    if (res && res.ok === false) {
+      setResultadoTesteGemini({ sucesso: false, erro: res.error || 'Falha ao salvar configuração do Gemini.' });
+      return;
+    }
+    setMotorAtivoNoChat((geminiApiKeyInput.trim() || configuracoes.usandoGemini) ? 'google_gemini' : 'local');
     setResultadoTesteGemini({ sucesso: true, mensagem: 'Configuração do Google Gemini salva com sucesso!' });
     setTimeout(() => setResultadoTesteGemini(null), 3500);
   };
 
   const handleTestarMp = async () => {
-    if (!mpAccessTokenInput.trim()) {
+    if (!mpAccessTokenInput.trim() && !configuracoes.temMercadoPagoToken) {
       setResultadoTesteMp({ sucesso: false, erro: 'Informe o Access Token do Mercado Pago antes de testar.' });
       return;
     }
@@ -246,7 +256,7 @@ export function RecepcionistaTab({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'testar_credenciais',
-          accessToken: mpAccessTokenInput.trim()
+          accessToken: mpAccessTokenInput.trim() || undefined
         })
       });
       const data = await res.json();
@@ -323,7 +333,7 @@ export function RecepcionistaTab({
     }
   };
 
-  const handleSalvarEndereco = (e: React.FormEvent) => {
+  const handleSalvarEndereco = async (e: React.FormEvent) => {
     e.preventDefault();
     setSalvandoEndereco(true);
     const taxaMoto = parseFloat(taxaMotoboyInput.replace(',', '.')) || 15;
@@ -331,7 +341,7 @@ export function RecepcionistaTab({
 
     const queryMaps = linkMapsInput.trim() || `https://maps.google.com/?q=${encodeURIComponent(`${logradouroInput}, ${numeroInput} - ${bairroInput}, ${cidadeInput} - ${estadoInput}`)}`;
 
-    onSalvarConfig({
+    const res = await onSalvarConfig({
       endereco: {
         logradouro: logradouroInput.trim(),
         numero: numeroInput.trim(),
@@ -353,11 +363,13 @@ export function RecepcionistaTab({
       }
     });
 
-    setTimeout(() => {
-      setSalvandoEndereco(false);
-      setEnderecoSalvoComSucesso(true);
-      setTimeout(() => setEnderecoSalvoComSucesso(false), 3000);
-    }, 400);
+    setSalvandoEndereco(false);
+    if (res && res.ok === false) {
+      alert(res.error || 'Falha ao salvar endereço.');
+      return;
+    }
+    setEnderecoSalvoComSucesso(true);
+    setTimeout(() => setEnderecoSalvoComSucesso(false), 3000);
   };
 
   const handleEnviarMensagem = async (textoParaEnviar?: string) => {
@@ -422,18 +434,20 @@ export function RecepcionistaTab({
     }
   };
 
-  const handleSalvarPix = (e: React.FormEvent) => {
+  const handleSalvarPix = async (e: React.FormEvent) => {
     e.preventDefault();
     setSalvandoConfig(true);
-    onSalvarConfig({
+    const res = await onSalvarConfig({
       chavePix: chavePixInput,
       sinalPadrao: parseFloat(sinalPadraoInput.replace(',', '.')) || 30
     });
-    setTimeout(() => {
-      setSalvandoConfig(false);
-      setConfigSalvaComSucesso(true);
-      setTimeout(() => setConfigSalvaComSucesso(false), 2500);
-    }, 500);
+    setSalvandoConfig(false);
+    if (res && res.ok === false) {
+      alert(res.error || 'Falha ao salvar PIX.');
+      return;
+    }
+    setConfigSalvaComSucesso(true);
+    setTimeout(() => setConfigSalvaComSucesso(false), 2500);
   };
 
   return (
@@ -575,7 +589,7 @@ export function RecepcionistaTab({
               <div className="relative">
                 <input
                   type={mostrarGroqKey ? "text" : "password"}
-                  placeholder="gsk_... (cole sua chave do Groq aqui)"
+                  placeholder={configuracoes.usandoGroq ? "Chave protegida ativa no servidor (digite só para trocar)" : "gsk_... (cole sua chave do Groq aqui)"}
                   value={groqApiKeyInput}
                   onChange={(e) => setGroqApiKeyInput(e.target.value)}
                   className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl pl-3 pr-10 py-2 text-xs sm:text-sm text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono"
@@ -588,6 +602,11 @@ export function RecepcionistaTab({
                   {mostrarGroqKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
+              {configuracoes.usandoGroq && !groqApiKeyInput && (
+                <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 mt-1">
+                  ✓ Chave Groq configurada e protegida no servidor
+                </p>
+              )}
             </div>
 
             {/* Seleção do Modelo */}
@@ -716,7 +735,7 @@ export function RecepcionistaTab({
               <div className="relative">
                 <input
                   type={mostrarKey ? "text" : "password"}
-                  placeholder="AIzaSy... (cole sua chave do Google AI aqui)"
+                  placeholder={configuracoes.usandoGemini ? "Chave protegida ativa no servidor (digite só para trocar)" : "AIzaSy... (cole sua chave do Google AI aqui)"}
                   value={geminiApiKeyInput}
                   onChange={(e) => setGeminiApiKeyInput(e.target.value)}
                   className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl pl-3 pr-10 py-2 text-xs sm:text-sm text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
@@ -729,6 +748,11 @@ export function RecepcionistaTab({
                   {mostrarKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
+              {configuracoes.usandoGemini && !geminiApiKeyInput && (
+                <p className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 mt-1">
+                  ✓ Chave Gemini configurada e protegida no servidor
+                </p>
+              )}
             </div>
 
             {/* Seleção do Modelo */}
@@ -914,7 +938,7 @@ export function RecepcionistaTab({
               <div className="relative">
                 <input
                   type={mostrarMpToken ? "text" : "password"}
-                  placeholder="APP_USR-xxxxxx... ou TEST-xxxxxx..."
+                  placeholder={configuracoes.temMercadoPagoToken ? "Token protegido ativo no servidor (digite só para trocar)" : "APP_USR-xxxxxx... ou TEST-xxxxxx..."}
                   value={mpAccessTokenInput}
                   onChange={(e) => setMpAccessTokenInput(e.target.value)}
                   className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl pl-3 pr-10 py-2 text-xs sm:text-sm text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500 font-mono"
@@ -927,6 +951,11 @@ export function RecepcionistaTab({
                   {mostrarMpToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
+              {configuracoes.temMercadoPagoToken && !mpAccessTokenInput && (
+                <p className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 mt-1">
+                  ✓ Token Mercado Pago configurado e protegido no servidor
+                </p>
+              )}
             </div>
 
             {/* Input Public Key */}

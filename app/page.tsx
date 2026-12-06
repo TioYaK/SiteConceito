@@ -185,10 +185,13 @@ export default function Home() {
           frete: dataWpp.frete || prev.frete,
           geminiApiKey: dataWpp.geminiApiKey ?? prev.geminiApiKey,
           modeloGemini: dataWpp.modeloGemini ?? prev.modeloGemini,
+          usandoGemini: dataWpp.usandoGemini ?? prev.usandoGemini,
           groqApiKey: dataWpp.groqApiKey ?? prev.groqApiKey,
           modeloGroq: dataWpp.modeloGroq ?? prev.modeloGroq,
+          usandoGroq: dataWpp.usandoGroq ?? prev.usandoGroq,
           mercadoPagoAtivo: dataWpp.mercadoPagoAtivo ?? prev.mercadoPagoAtivo,
           mercadoPagoAccessToken: dataWpp.mercadoPagoAccessToken ?? prev.mercadoPagoAccessToken,
+          temMercadoPagoToken: dataWpp.temMercadoPagoToken ?? prev.temMercadoPagoToken,
           mercadoPagoPublicKey: dataWpp.mercadoPagoPublicKey ?? prev.mercadoPagoPublicKey
         }));
       }
@@ -247,6 +250,9 @@ export default function Home() {
 
   const handleCancelar = (id: string) =>
     mutateApi(`/api/agendamentos/${id}`, { action: 'cancelar' }, 'PATCH');
+
+  const handleRemarcarAgendamento = (id: string, data: string, horario: string) =>
+    mutateApi(`/api/agendamentos/${id}`, { action: 'remarcar', data, horario }, 'PATCH');
 
   const handleNovoAgendamento = (dados: any) =>
     mutateApi('/api/agendamentos', dados, 'POST');
@@ -360,6 +366,7 @@ export default function Home() {
             onConfirmarSinal={handleConfirmarSinal}
             onConcluirAtendimento={handleConcluirAtendimento}
             onCancelar={handleCancelar}
+            onRemarcar={handleRemarcarAgendamento}
             onNovoAgendamento={() => setModalNovoAberto(true)}
           />
         )}

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getDb, mutateDb, Pedido, TransacaoCaixa } from '@/lib/store';
 import { requireAdmin } from '@/lib/auth';
+import { gerarPixCopiaECola } from '@/lib/studioUtils';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -32,7 +33,12 @@ export async function POST(request: Request) {
       const valorFrete = Number(body.valorFrete || 0);
       const valorTotal = valorItens + valorFrete;
 
-      const pixCode = `00020126360014BR.GOV.BCB.PIX0111${db.configuracoes.chavePix}5204000053039865405${valorTotal.toFixed(2)}5802BR5925${db.configuracoes.nomeEmpresa.substring(0, 25)}6009SAO PAULO62070503***6304${Math.floor(1000 + Math.random() * 9000)}`;
+      const pixCode = gerarPixCopiaECola(
+        db.configuracoes.chavePix,
+        db.configuracoes.nomeEmpresa,
+        db.configuracoes.endereco?.cidade || 'Dourados',
+        valorTotal
+      );
 
       const pedido: Pedido = {
         id: `ped-${Date.now()}`,

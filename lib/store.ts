@@ -148,6 +148,9 @@ export interface Configuracoes {
   mercadoPagoAtivo?: boolean;
   mercadoPagoAccessToken?: string;
   mercadoPagoPublicKey?: string;
+  usandoGemini?: boolean;
+  usandoGroq?: boolean;
+  temMercadoPagoToken?: boolean;
 }
 
 export interface AppData {

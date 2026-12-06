@@ -1,94 +1,16 @@
 import { NextResponse } from 'next/server';
-import { getDb, saveDb, mutateDb, sanitizeConfiguracoesForClient, Agendamento, Servico, Pedido, ItemEstoque, AppData } from '@/lib/store';
+import { getDb, mutateDb, sanitizeConfiguracoesForClient, Agendamento, Servico, Pedido, ItemEstoque, AppData } from '@/lib/store';
 import { requireAdmin } from '@/lib/auth';
+import {
+  gerarPixCopiaECola,
+  detectarTipoChavePix,
+  listarHorariosLivres,
+  verificarConflitoHorario
+} from '@/lib/studioUtils';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
-
-/**
- * Gerador de Chave PIX Copia e Cola Oficial (Padrão Banco Central do Brasil / EMVCo)
- * Inclui cálculo matemático real de CRC16-CCITT (Polinômio 0x1021)
- */
-function gerarPixCopiaECola(
-  chave: string,
-  nomeRecebedor: string,
-  cidade: string,
-  valor: number,
-  txid: string = '***'
-): string {
-  const chaveLimpa = (chave || '67996203089').trim();
-  const nomeLimpo = (nomeRecebedor || 'Studio Bruna Meireles')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-zA-Z0-9 ]/g, '')
-    .trim()
-    .substring(0, 25);
-
-  const cidadeLimpa = (cidade || 'SAO PAULO')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-zA-Z0-9 ]/g, '')
-    .trim()
-    .substring(0, 15) || 'SAO PAULO';
-
-  const valorFormatado = valor.toFixed(2);
-
-  const tlv = (id: string, value: string) => {
-    const len = value.length.toString().padStart(2, '0');
-    return `${id}${len}${value}`;
-  };
-
-  const merchantAccountInfo = 
-    tlv('00', 'br.gov.bcb.pix') + 
-    tlv('01', chaveLimpa);
-
-  const additionalData = tlv('05', txid || '***');
-
-  const payloadSemCrc = 
-    tlv('00', '01') + 
-    tlv('26', merchantAccountInfo) +
-    tlv('52', '0000') + 
-    tlv('53', '986') + 
-    tlv('54', valorFormatado) + 
-    tlv('58', 'BR') + 
-    tlv('59', nomeLimpo) + 
-    tlv('60', cidadeLimpa) + 
-    tlv('62', additionalData) +
-    '6304';
-
-  let crc = 0xFFFF;
-  for (let i = 0; i < payloadSemCrc.length; i++) {
-    crc ^= payloadSemCrc.charCodeAt(i) << 8;
-    for (let j = 0; j < 8; j++) {
-      if ((crc & 0x8000) !== 0) {
-        crc = (crc << 1) ^ 0x1021;
-      } else {
-        crc = crc << 1;
-      }
-      crc &= 0xFFFF;
-    }
-  }
-
-  const crcHex = crc.toString(16).toUpperCase().padStart(4, '0');
-  return `${payloadSemCrc}${crcHex}`;
-}
-
-function detectarTipoChavePix(chave: string, tipoCadastrado?: string): string {
-  const c = (chave || '').trim();
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(c)) {
-    return 'Chave Aleatória';
-  }
-  if (/@/.test(c)) return 'E-mail';
-  const digitos = c.replace(/\D/g, '');
-  if (digitos.length === 14) return 'CNPJ';
-  if (digitos.length === 11 && (tipoCadastrado?.toLowerCase().includes('cpf') || !c.startsWith('+55'))) {
-    if (tipoCadastrado?.toLowerCase().includes('cpf')) return 'CPF';
-  }
-  if (digitos.length >= 10 && digitos.length <= 13) return 'Telefone';
-  if (tipoCadastrado?.toLowerCase() === 'aleatoria' || tipoCadastrado?.toLowerCase() === 'aleatória') return 'Chave Aleatória';
-  return tipoCadastrado || 'Chave PIX';
-}
 
 function montarContextoEInstrucaoManu(
   db: AppData,
@@ -134,7 +56,7 @@ function montarContextoEInstrucaoManu(
 
   const nomesServicosCadastrados = servicos.map(s => s.nome).join(', ');
 
-  // Agenda ocupada dos próximos 7 dias em tempo real
+  // Agenda ocupada e horários livres dos próximos 7 dias em tempo real
   const ocupadosProximos7Dias: string[] = [];
   for (let i = 0; i < 7; i++) {
     const d = new Date(agora);
@@ -144,7 +66,15 @@ function montarContextoEInstrucaoManu(
     const slots = (db.agendamentos || [])
       .filter(a => a.data === dStr && a.status !== 'cancelado')
       .map(a => `${a.horario} (${a.servicoNome})`);
-    ocupadosProximos7Dias.push(`• ${nomeDia} (${dStr}): ${slots.length > 0 ? `Ocupados: ${slots.join(', ')}` : 'Todos os horários livres'}`);
+    const livres = listarHorariosLivres(
+      db.agendamentos || [],
+      dStr,
+      60,
+      db.configuracoes.horarioAbertura || '09:00',
+      db.configuracoes.horarioFechamento || '19:00'
+    );
+    const livresTxt = livres.length > 0 ? `Livres: ${livres.join(', ')}` : 'Sem horários livres';
+    ocupadosProximos7Dias.push(`• ${nomeDia} (${dStr}): ${slots.length > 0 ? `Ocupados: ${slots.join(', ')} | ${livresTxt}` : livresTxt}`);
   }
 
   const frete = db.configuracoes.frete || {
@@ -421,35 +351,59 @@ async function processarRetornoIA(
     pixParaEnviar = pixCode;
     const tipoChave = detectarTipoChavePix(chavePixOficial, db.configuracoes.tipoChavePix);
 
-    agendamentoCriado = {
-      id: `ag-${Date.now()}`,
-      clienteNome: nomeValido,
-      clienteTelefone: telefoneParaContato || "5567999998888",
-      servicoId: srv.id,
-      servicoNome: srv.nome,
-      data: dataAg,
-      horario: horarioAg,
-      duracaoMinutos: srv.duracaoMinutos,
-      valorTotal: srv.precoTotal,
-      valorSinal: srv.valorSinal,
-      sinalPago: false,
-      status: 'aguardando_sinal',
-      pixCodigo: pixCode,
-      criadoVia: 'whatsapp_ia',
-      createdAt: new Date().toISOString()
-    };
+    const agOutcome = await mutateDb<{ conflict: boolean; sugestoes?: string[]; item?: Agendamento }>((currDb) => {
+      const check = verificarConflitoHorario(
+        currDb.agendamentos || [],
+        dataAg,
+        horarioAg,
+        srv.duracaoMinutos,
+        undefined,
+        currDb.configuracoes.horarioAbertura,
+        currDb.configuracoes.horarioFechamento
+      );
+      if (check.conflito) {
+        return { changed: false, result: { conflict: true, sugestoes: check.sugestoes } };
+      }
 
-    db.agendamentos.push(agendamentoCriado);
-    await saveDb(db);
+      const item: Agendamento = {
+        id: `ag-${Date.now()}`,
+        clienteNome: nomeValido,
+        clienteTelefone: telefoneParaContato || "5567999998888",
+        servicoId: srv.id,
+        servicoNome: srv.nome,
+        data: dataAg,
+        horario: horarioAg,
+        duracaoMinutos: srv.duracaoMinutos,
+        valorTotal: srv.precoTotal,
+        valorSinal: srv.valorSinal,
+        sinalPago: false,
+        status: 'aguardando_sinal',
+        pixCodigo: pixCode,
+        criadoVia: 'whatsapp_ia',
+        createdAt: new Date().toISOString()
+      };
+      currDb.agendamentos.push(item);
+      return { result: { conflict: false, item } };
+    });
 
-    // Remove qualquer ocorrência do código bruto 000201... de respostaFinal se o modelo tiver gerado no texto
-    respostaFinal = respostaFinal.replace(/000201[0-9a-zA-Z\.\-\*]{20,}/g, '').trim();
-    respostaFinal = respostaFinal.replace(/📋\s*\*?PIX Copia e Cola:\*?\s*`?`?/gi, '').trim();
+    if (agOutcome.conflict) {
+      pixParaEnviar = null;
+      const opcoes = agOutcome.sugestoes?.length
+        ? agOutcome.sugestoes.slice(0, 6).join(', ')
+        : 'outro dia disponível';
+      respostaFinal = `Poxa, ${nomeValido}! O horário das *${horarioAg}* em *${dataAg}* acabou de ser reservado na agenda. 💕\n\nTenho estes horários livres nesse dia: *${opcoes}*.\nQual deles fica melhor para você? ✨`;
+    } else {
+      agendamentoCriado = agOutcome.item!;
 
-    if (!respostaFinal.includes(chavePixOficial)) {
-      respostaFinal += `\n\n🔑 *Chave PIX (${tipoChave}):*\n\`${chavePixOficial}\`\n\n👇 *O código PIX Copia e Cola segue na mensagem abaixo para você copiar com 1 toque no app do seu banco!*`;
-    } else if (!respostaFinal.toLowerCase().includes('mensagem abaixo')) {
-      respostaFinal += `\n\n👇 *O código PIX Copia e Cola segue na mensagem abaixo para você copiar com 1 toque no app do seu banco!*`;
+      // Remove qualquer ocorrência do código bruto 000201... de respostaFinal se o modelo tiver gerado no texto
+      respostaFinal = respostaFinal.replace(/000201[0-9a-zA-Z\.\-\*]{20,}/g, '').trim();
+      respostaFinal = respostaFinal.replace(/📋\s*\*?PIX Copia e Cola:\*?\s*`?`?/gi, '').trim();
+
+      if (!respostaFinal.includes(chavePixOficial)) {
+        respostaFinal += `\n\n🔑 *Chave PIX (${tipoChave}):*\n\`${chavePixOficial}\`\n\n👇 *O código PIX Copia e Cola segue na mensagem abaixo para você copiar com 1 toque no app do seu banco!*`;
+      } else if (!respostaFinal.toLowerCase().includes('mensagem abaixo')) {
+        respostaFinal += `\n\n👇 *O código PIX Copia e Cola segue na mensagem abaixo para você copiar com 1 toque no app do seu banco!*`;
+      }
     }
   }
 
@@ -473,27 +427,32 @@ async function processarRetornoIA(
     pixParaEnviar = pixCode;
     const tipoChave = detectarTipoChavePix(chavePixOficial, db.configuracoes.tipoChavePix);
 
-    if (!db.pedidos) db.pedidos = [];
-    pedidoCriado = {
-      id: `ped-${Date.now()}`,
-      clienteNome: nomeValido,
-      clienteTelefone: telefoneParaContato || "5567999998888",
-      itens: [{ produtoId: prod.id, nome: prod.nome, quantidade: qtd, precoUnitario: prod.precoVenda || 45.0 }],
-      tipoEntrega,
-      endereco: parsed.dadosCliente?.endereco || parsed.dadosPedido?.endereco || '',
-      cep: parsed.dadosCliente?.cep || parsed.dadosPedido?.cep || '',
-      valorItens,
-      valorFrete,
-      valorTotal,
-      status: 'aguardando_pix',
-      pixCodigo: pixCode,
-      pago: false,
-      createdAt: new Date().toISOString()
-    };
+    pedidoCriado = await mutateDb((currDb) => {
+      if (!currDb.pedidos) currDb.pedidos = [];
+      const itemPed: Pedido = {
+        id: `ped-${Date.now()}`,
+        clienteNome: nomeValido,
+        clienteTelefone: telefoneParaContato || "5567999998888",
+        itens: [{ produtoId: prod.id, nome: prod.nome, quantidade: qtd, precoUnitario: prod.precoVenda || 45.0 }],
+        tipoEntrega,
+        endereco: parsed.dadosCliente?.endereco || parsed.dadosPedido?.endereco || '',
+        cep: parsed.dadosCliente?.cep || parsed.dadosPedido?.cep || '',
+        valorItens,
+        valorFrete,
+        valorTotal,
+        status: 'aguardando_pix',
+        pixCodigo: pixCode,
+        pago: false,
+        createdAt: new Date().toISOString()
+      };
 
-    prod.quantidade = Math.max(0, prod.quantidade - qtd);
-    db.pedidos.unshift(pedidoCriado);
-    await saveDb(db);
+      const prodAtual = currDb.estoque.find(e => e.id === prod.id);
+      if (prodAtual) {
+        prodAtual.quantidade = Math.max(0, prodAtual.quantidade - qtd);
+      }
+      currDb.pedidos.unshift(itemPed);
+      return { result: itemPed };
+    });
 
     respostaFinal = respostaFinal.replace(/000201[0-9a-zA-Z\.\-\*]{20,}/g, '').trim();
     respostaFinal = respostaFinal.replace(/📋\s*\*?PIX Copia e Cola:\*?\s*`?`?/gi, '').trim();
@@ -507,51 +466,53 @@ async function processarRetornoIA(
 
   // Se a IA extraiu dados cadastrais (Nome Completo, Telefone, Aniversário, Endereço):
   if (parsed.dadosCliente || agendamentoCriado || pedidoCriado) {
-    if (!db.clientes) db.clientes = [];
     const dataNascIdentificada = parsed.dadosCliente?.dataNascimento || '';
     const enderecoIdentificado = parsed.dadosCliente?.endereco || parsed.dadosPedido?.endereco || '';
     const cepIdentificado = parsed.dadosCliente?.cep || parsed.dadosPedido?.cep || '';
 
-    // Procura se cliente já existe pelo telefone real, pelo LID, ou pelo nome
-    const clienteExistente = db.clientes.find(c => {
-      const cTel = (c.telefone || '').replace(/\D/g, '');
-      if (telefoneRealIdentificado && cTel === telefoneRealIdentificado) return true;
-      if (clienteTelefone && cTel === clienteTelefone.replace(/\D/g, '')) return true;
-      if (nomeValido && c.nome.toLowerCase() === nomeValido.toLowerCase()) return true;
-      if (clienteNome && c.nome.toLowerCase() === clienteNome.toLowerCase()) return true;
-      return false;
-    });
-
-    if (clienteExistente) {
-      if (nomeExtraido && nomeExtraido.length > 1 && !['Cliente', 'Amiga'].includes(nomeExtraido)) {
-        clienteExistente.nome = nomeExtraido;
-      }
-      if (telefoneRealIdentificado) {
-        clienteExistente.telefone = telefoneRealIdentificado;
-      } else if (!clienteExistente.telefone && telefoneParaContato) {
-        clienteExistente.telefone = telefoneParaContato;
-      }
-      if (dataNascIdentificada) clienteExistente.dataNascimento = dataNascIdentificada;
-      if (enderecoIdentificado) clienteExistente.endereco = enderecoIdentificado;
-      if (cepIdentificado) clienteExistente.cep = cepIdentificado;
-      if (agendamentoCriado) clienteExistente.totalAtendimentos = (clienteExistente.totalAtendimentos || 0) + 1;
-      if (pedidoCriado) clienteExistente.totalGasto = (clienteExistente.totalGasto || 0) + pedidoCriado.valorTotal;
-      await saveDb(db);
-    } else if (nomeValido && (dataNascIdentificada || enderecoIdentificado || agendamentoCriado || pedidoCriado || telefoneRealIdentificado)) {
-      db.clientes.unshift({
-        id: `cli-${Date.now()}`,
-        nome: nomeValido,
-        telefone: telefoneParaContato || "5567999998888",
-        dataNascimento: dataNascIdentificada,
-        endereco: enderecoIdentificado,
-        cep: cepIdentificado,
-        ultimaVisita: hojeStr,
-        totalAtendimentos: agendamentoCriado ? 1 : 0,
-        totalGasto: agendamentoCriado ? agendamentoCriado.valorTotal : (pedidoCriado ? pedidoCriado.valorTotal : 0),
-        observacoes: `Cadastrada via WhatsApp com Manu (IA).${dataNascIdentificada ? ` Aniversário: ${dataNascIdentificada}` : ''}`
+    await mutateDb((currDb) => {
+      if (!currDb.clientes) currDb.clientes = [];
+      const clienteExistente = currDb.clientes.find(c => {
+        const cTel = (c.telefone || '').replace(/\D/g, '');
+        if (telefoneRealIdentificado && cTel === telefoneRealIdentificado) return true;
+        if (clienteTelefone && cTel === clienteTelefone.replace(/\D/g, '')) return true;
+        if (nomeValido && c.nome.toLowerCase() === nomeValido.toLowerCase()) return true;
+        if (clienteNome && c.nome.toLowerCase() === clienteNome.toLowerCase()) return true;
+        return false;
       });
-      await saveDb(db);
-    }
+
+      if (clienteExistente) {
+        if (nomeExtraido && nomeExtraido.length > 1 && !['Cliente', 'Amiga'].includes(nomeExtraido)) {
+          clienteExistente.nome = nomeExtraido;
+        }
+        if (telefoneRealIdentificado) {
+          clienteExistente.telefone = telefoneRealIdentificado;
+        } else if (!clienteExistente.telefone && telefoneParaContato) {
+          clienteExistente.telefone = telefoneParaContato;
+        }
+        if (dataNascIdentificada) clienteExistente.dataNascimento = dataNascIdentificada;
+        if (enderecoIdentificado) clienteExistente.endereco = enderecoIdentificado;
+        if (cepIdentificado) clienteExistente.cep = cepIdentificado;
+        if (agendamentoCriado) clienteExistente.totalAtendimentos = (clienteExistente.totalAtendimentos || 0) + 1;
+        if (pedidoCriado) clienteExistente.totalGasto = (clienteExistente.totalGasto || 0) + pedidoCriado.valorTotal;
+        return { result: true };
+      } else if (nomeValido && (dataNascIdentificada || enderecoIdentificado || agendamentoCriado || pedidoCriado || telefoneRealIdentificado)) {
+        currDb.clientes.unshift({
+          id: `cli-${Date.now()}`,
+          nome: nomeValido,
+          telefone: telefoneParaContato || "5567999998888",
+          dataNascimento: dataNascIdentificada,
+          endereco: enderecoIdentificado,
+          cep: cepIdentificado,
+          ultimaVisita: hojeStr,
+          totalAtendimentos: agendamentoCriado ? 1 : 0,
+          totalGasto: agendamentoCriado ? agendamentoCriado.valorTotal : (pedidoCriado ? pedidoCriado.valorTotal : 0),
+          observacoes: `Cadastrada via WhatsApp com Manu (IA).${dataNascIdentificada ? ` Aniversário: ${dataNascIdentificada}` : ''}`
+        });
+        return { result: true };
+      }
+      return { result: false, changed: false };
+    });
   }
 
   // Se por qualquer motivo a IA incluiu o código 000201 no texto de respostaFinal:
@@ -1049,8 +1010,11 @@ async function gerarRespostaRecepcionista(
         createdAt: new Date().toISOString()
       };
 
-      db.pedidos.unshift(novoPedido);
-      await saveDb(db);
+      await mutateDb((currDb) => {
+        if (!currDb.pedidos) currDb.pedidos = [];
+        currDb.pedidos.unshift(novoPedido);
+        return { result: true };
+      });
 
       const entregaTexto = tipoEntrega === 'motoboy' 
         ? '🛵 Entrega via Motoboy Express (Mesmo Dia)' 
@@ -1229,50 +1193,77 @@ async function gerarRespostaRecepcionista(
     );
 
     const telefoneParaContato = (!isLid && clienteTelefone && clienteTelefone.length <= 13 ? clienteTelefone : '') || clienteTelefone;
-    const novoAgendamento: Agendamento = {
-      id: `ag-${Date.now()}`,
-      clienteNome,
-      clienteTelefone: telefoneParaContato || "5567999998888",
-      servicoId: servicoEncontrado.id,
-      servicoNome: servicoEncontrado.nome,
-      data: dataEscolhida,
-      horario: horarioEscolhido,
-      duracaoMinutos: servicoEncontrado.duracaoMinutos,
-      valorTotal: servicoEncontrado.precoTotal,
-      valorSinal: servicoEncontrado.valorSinal,
-      sinalPago: false,
-      status: 'aguardando_sinal',
-      pixCodigo: pixCode,
-      criadoVia: 'whatsapp_ia',
-      observacoes: `Solicitado via WhatsApp: "${mensagem}"`,
-      createdAt: new Date().toISOString()
-    };
+    const localAgOutcome = await mutateDb<{ conflict: boolean; sugestoes?: string[]; item?: Agendamento }>((currDb) => {
+      const check = verificarConflitoHorario(
+        currDb.agendamentos || [],
+        dataEscolhida,
+        horarioEscolhido,
+        servicoEncontrado.duracaoMinutos,
+        undefined,
+        currDb.configuracoes.horarioAbertura,
+        currDb.configuracoes.horarioFechamento
+      );
+      if (check.conflito) {
+        return { changed: false, result: { conflict: true, sugestoes: check.sugestoes } };
+      }
 
-    db.agendamentos.push(novoAgendamento);
+      const item: Agendamento = {
+        id: `ag-${Date.now()}`,
+        clienteNome,
+        clienteTelefone: telefoneParaContato || "5567999998888",
+        servicoId: servicoEncontrado.id,
+        servicoNome: servicoEncontrado.nome,
+        data: dataEscolhida,
+        horario: horarioEscolhido,
+        duracaoMinutos: servicoEncontrado.duracaoMinutos,
+        valorTotal: servicoEncontrado.precoTotal,
+        valorSinal: servicoEncontrado.valorSinal,
+        sinalPago: false,
+        status: 'aguardando_sinal',
+        pixCodigo: pixCode,
+        criadoVia: 'whatsapp_ia',
+        observacoes: `Solicitado via WhatsApp: "${mensagem}"`,
+        createdAt: new Date().toISOString()
+      };
 
-    // Garante que o cliente seja criado ou atualizado no cadastro
-    if (!db.clientes) db.clientes = [];
-    const clienteExistente = db.clientes.find(c =>
-      (clienteTelefone && c.telefone.replace(/\D/g, '') === clienteTelefone.replace(/\D/g, '')) ||
-      c.nome.toLowerCase() === clienteNome.toLowerCase()
-    );
-    if (clienteExistente) {
-      clienteExistente.totalAtendimentos = (clienteExistente.totalAtendimentos || 0) + 1;
-    } else {
-      db.clientes.unshift({
-        id: `cli-${Date.now()}`,
-        nome: clienteNome,
-        telefone: telefoneParaContato || "5567999998888",
-        dataNascimento: "",
-        endereco: "",
-        cep: "",
-        ultimaVisita: new Date().toISOString().split('T')[0],
-        totalAtendimentos: 1,
-        totalGasto: servicoEncontrado.precoTotal,
-        observacoes: "Cadastrada via WhatsApp com Manu (IA)"
-      });
+      currDb.agendamentos.push(item);
+
+      if (!currDb.clientes) currDb.clientes = [];
+      const clienteExistente = currDb.clientes.find(c =>
+        (clienteTelefone && c.telefone.replace(/\D/g, '') === clienteTelefone.replace(/\D/g, '')) ||
+        c.nome.toLowerCase() === clienteNome.toLowerCase()
+      );
+      if (clienteExistente) {
+        clienteExistente.totalAtendimentos = (clienteExistente.totalAtendimentos || 0) + 1;
+      } else {
+        currDb.clientes.unshift({
+          id: `cli-${Date.now()}`,
+          nome: clienteNome,
+          telefone: telefoneParaContato || "5567999998888",
+          dataNascimento: "",
+          endereco: "",
+          cep: "",
+          ultimaVisita: new Date().toISOString().split('T')[0],
+          totalAtendimentos: 1,
+          totalGasto: servicoEncontrado.precoTotal,
+          observacoes: "Cadastrada via WhatsApp com Manu (IA)"
+        });
+      }
+
+      return { result: { conflict: false, item } };
+    });
+
+    if (localAgOutcome.conflict) {
+      const opcoes = localAgOutcome.sugestoes?.length
+        ? localAgOutcome.sugestoes.slice(0, 6).join(', ')
+        : 'outro dia disponível';
+      return {
+        respostaBot: `Poxa, ${clienteNome}! O horário das *${horarioEscolhido}* ${diaTexto} já está ocupado na agenda. 💕\n\nTenho estes horários livres nesse dia: *${opcoes}*.\nQual deles fica melhor para você? ✨`,
+        agendamentoCriado: null
+      };
     }
-    await saveDb(db);
+
+    const novoAgendamento = localAgOutcome.item!;
 
     const tipoChave = detectarTipoChavePix(chavePixOficial, db.configuracoes.tipoChavePix);
     return {
